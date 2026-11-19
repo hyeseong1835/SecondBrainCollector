@@ -8,7 +8,8 @@ numpy만 쓴다(화자 분리·임베딩은 speakers.py). 목소리 데이터는
     표본 = {id, person(등록된 사람 이름, 모르는 화자면 null), source(나온 녹음 원천 "call"|"phone"|"laptop-mic"|"discord-bot"|"discord-output"),
            file(녹음 파일 "call/<날짜>/통화 <상대>_….m4a" 등), at(녹음 시각 ISO), sec(그 화자가 말한 초), added(등록 시각),
            label(모르는 화자의 그 녹음 안 이름 "화자1"), cluster(모르는 화자 묶음 번호), confirmed(모르는 화자에 사람이 이름을 정함),
-           display(디스코드 봇 표본의 디스코드 표시 이름. 별칭으로 person이 바뀌어도 남는다)}
+           display(디스코드 봇 표본의 디스코드 표시 이름. 별칭으로 person이 바뀌어도 남는다),
+           labelId(화자 라벨이 만들거나 바꾼 표본의 라벨 id), was(라벨이 모르는 화자 표본을 바꿨을 때 바꾸기 전 {label, cluster}, 되돌리기용)}
     aliases(2026-11-18) = 같은 사람의 다른 이름(디스코드 표시 이름 "청아" → 연락처 이름 "CK 김청아 누나"). 사람이 정한다(set_alias, speakers.py alias).
       정하면 그 별칭으로 등록된 표본의 person을 사람 이름으로 바꾸고, 이후 등록(봇·통화)도 canonical()로 사람 이름에 넣는다.
       통화 이름 기록(2026-11-18, callnames.sync_aliases): 서버 기록에서 한 사람만 가리키는 연락처 이름도 전사 시작 때 별칭으로 맞춘다.
@@ -36,6 +37,7 @@ numpy만 쓴다(화자 분리·임베딩은 speakers.py). 목소리 데이터는
     그 아래면 화자N 그대로. 표본이 하나뿐인 사람·그 갈래 표본이 없어 전체 평균으로 견준 사람은 추정까지만. 한 사람에 두 화자가 걸리면 더 닮은 쪽만.
   모르는 화자(add_unknown): 이름이 안 붙은 화자N(말 MIN_UNKNOWN_SEC 이상)을 표본으로 쌓고, 가장 닮은 묶음(UNKNOWN_SAME 이상)에 넣거나 새 묶음을 만든다.
     unknown_groups = 녹음 둘 이상에 나온 묶음("이 사람 누구?" 후보). confirm_unknown으로 이름을 정하면 그 사람 표본이 된다.
+  화자 라벨 되돌리기(2026-11-19, revert_label): 라벨이 바꾼 표본(labelId + was = 바꾸기 전 {label, cluster})은 모르는 화자로, 라벨이 새로 만든 표본은 지운다.
   목소리 동명이인 신호(2026-11-19, voice_checks): 한 이름의 표본이 서로 닮지 않은 목소리 무리로 갈리면(이름이 같은 다른 사람이 한 이름에 섞임) 알린다.
     사람마다('나'·화자N 빼고) 음질 갈래별로 따로 본다(갈래가 다르면 같은 사람도 낮게 나온다). 그 갈래 표본이 녹음 둘 이상이어야 한다.
     ① 표본끼리 평균 연결(voice_groups와 같은 규칙, SAME)로 후보 무리. ② 말이 VOICE_CHECK_MIN_SEC 이상인 무리마다 그 무리 평균과
@@ -441,6 +443,37 @@ def confirm_unknown(store: Store, cluster: int, person: str) -> int:
         if s["person"] is None and s.get("cluster") == cluster:
             s["person"] = person; s["confirmed"] = True; s.pop("cluster", None); s.pop("label", None); n += 1
     return n
+
+
+# ---- 화자 라벨 되돌리기 ----
+
+def to_unknown(store: Store, s: dict, label, cluster) -> dict:
+    """표본 하나를 모르는 화자로 되돌린다(person None, label·cluster, confirmed·labelId·was 지움).
+    cluster가 없거나 그 묶음에 같은 녹음의 다른 모르는 화자 표본이 있으면(한 녹음 안 다른 화자는 다른 사람) 새 묶음 번호로. → 그 표본"""
+    clash = cluster is None or any(o is not s and o["person"] is None and o.get("cluster") == cluster and o.get("file") == s.get("file")
+                                   for o in store.samples)
+    if clash:
+        cluster = store.next_cluster
+    store.next_cluster = max(store.next_cluster, cluster + 1)
+    s["person"], s["label"], s["cluster"] = None, label, cluster
+    for k in ("confirmed", "labelId", "was"): s.pop(k, None)
+    return s
+
+
+def revert_label(store: Store, label_id: int) -> tuple:
+    """화자 라벨 되돌리기(2026-11-19, labels.py): 그 라벨(표본의 labelId)이 바꾸거나 만든 표본을 되돌린다.
+    모르는 화자 표본에서 바꾼 것(was = {label, cluster} 있음)은 모르는 화자로(to_unknown), 라벨이 새로 뽑아 만든 표본은 지운다.
+    store.save()는 부르는 쪽이. → (모르는 화자로 되돌린 수, 지운 수)"""
+    back, drop = 0, []
+    for s in list(store.samples):
+        if s.get("labelId") != label_id: continue
+        was = s.get("was")
+        if isinstance(was, dict):
+            to_unknown(store, s, was.get("label"), was.get("cluster")); back += 1
+        else:
+            drop.append(s["id"])
+    for sid in drop: store.remove_sample(sid)
+    return back, len(drop)
 
 
 # ---- 목소리 동명이인 신호 ----
