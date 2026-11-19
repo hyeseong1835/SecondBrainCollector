@@ -13,13 +13,14 @@ def vec():
 
 
 class FakeApi:
-    def __init__(self, labels):
-        self.labels, self.calls = labels, []
+    def __init__(self, labels, reverts=None):
+        self.labels, self.reverts, self.calls = labels, reverts, []
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
-        if method == "GET": return self.labels
+        if method == "GET": return (self.reverts or []) if "reverts=true" in path else self.labels
         if path.endswith("/applied"): return {"applied": len(body["items"])}
+        if path.endswith("/reverted"): return {"reverted": len(body["items"])}
         return {"clusters": len(body["groups"])}
 
     def writes(self):
@@ -43,7 +44,7 @@ def lb(i, **kw):
             "startedAt": "2026-11-14T13:05:00+09:00", "files": [], **kw}
 
 
-class LabelTests(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "voices"
@@ -58,11 +59,13 @@ class LabelTests(unittest.TestCase):
         return self.store.add(emb if emb is not None else vec(), person=None, source=source, file=file, at="2026-11-14T10:00:00+09:00",
                               sec=sec, label=label, cluster=cluster)
 
-    def run_sync(self, labels, dry_run=False, embed=None):
-        api = FakeApi(labels)
+    def run_sync(self, labels, dry_run=False, embed=None, reverts=None):
+        api = FakeApi(labels, reverts)
         out = L.sync(api, dry_run=dry_run, log=lambda *_: None, store=self.store, embed=embed or FakeEmbed(vec()), at_exit=False)
         return api, out
 
+
+class LabelTests(Base):
     def test_cluster_confirm_when_members_overlap(self):
         self.unknown("a.m4a", "화자1", 3); self.unknown("b.m4a", "화자2", 3)
         api, out = self.run_sync([lb(1, target="cluster", cluster=3, members=[{"device": "phone", "file": "a.m4a", "label": "화자1"},
@@ -201,6 +204,97 @@ class AliasTests(unittest.TestCase):
         body = L.cluster_body(s, logs.append)
         self.assertEqual([m["device"] for m in body["groups"][0]["members"]], ["laptop", "laptop"])
         self.assertTrue(any("new-source" in x for x in logs))
+
+
+class RevertTests(Base):
+    """라벨 되돌리기(서버 0085): 반영한 표본을 저장소에서 되돌림, 옛 반영 처리, 옛 서버(reverts 모름) 거르기"""
+    def undone(self, x, **kw):
+        return {**x, "appliedAt": "2026-11-19T10:00:00+09:00", "undoneAt": "2026-11-19T10:01:00+09:00", "revertedAt": None, **kw}
+
+    def test_cluster_label_reverts_to_same_unknown_cluster(self):
+        self.unknown("a.m4a", "화자1", 3); self.unknown("b.m4a", "화자2", 3)
+        c = lb(1, target="cluster", cluster=3, members=[{"device": "phone", "file": "a.m4a", "label": "화자1"},
+                                                          {"device": "phone", "file": "b.m4a", "label": "화자2"}])
+        self.run_sync([c])
+        self.assertEqual([(x["person"], x["labelId"]) for x in V.Store(self.dir).samples], [("민수", 1), ("민수", 1)])
+        self.store = V.Store(self.dir)
+        api, out = self.run_sync([], reverts=[self.undone(c)])
+        s = V.Store(self.dir)
+        self.assertEqual([(x["person"], x["label"], x["cluster"]) for x in s.samples], [(None, "화자1", 3), (None, "화자2", 3)])
+        self.assertTrue(all("confirmed" not in x and "labelId" not in x and "was" not in x for x in s.samples))
+        self.assertEqual(out, [])   # 반영한 라벨은 없다
+        posts = [c for c in api.writes() if c[0] == "POST"]
+        self.assertEqual(posts, [("POST", "/api/recordings/speaker-labels/reverted", {"items": [{"id": 1, "note": "되돌림: 모르는 화자로 2개"}]})])
+        self.assertEqual([g["cluster"] for g in L.cluster_body(s)["groups"]], [3])   # "이 사람 누구?"에 다시 나온다
+
+    def test_speaker_label_reverts_moved_unknown_and_deletes_reembedded(self):
+        e = vec()
+        self.unknown("2026-11-14/a.m4a", "화자1", 5, emb=e, sec=33.0)
+        self.run_sync([lb(2), lb(3, target="segment", seq=4, speaker="아빠", person="영희")])
+        self.store = V.Store(self.dir)
+        self.assertEqual(sorted(x["person"] for x in self.store.samples), ["민수", "영희"])
+        _, _ = self.run_sync([], reverts=[self.undone(lb(2)), self.undone(lb(3, target="segment", seq=4, speaker="아빠", person="영희"))])
+        s = V.Store(self.dir)
+        self.assertEqual([(x["person"], x["label"], x["cluster"], x["sec"]) for x in s.samples], [(None, "화자1", 5, 33.0)])
+        self.assertAlmostEqual(float(s.emb[0] @ e), 1.0, places=5)
+
+    def test_cluster_number_taken_by_same_file_gets_new_number(self):
+        self.unknown("a.m4a", "화자1", 3); self.unknown("b.m4a", "화자2", 3)
+        c = lb(1, target="cluster", cluster=3, members=[{"device": "phone", "file": "a.m4a", "label": "화자1"}, {"device": "phone", "file": "b.m4a", "label": "화자2"}])
+        self.run_sync([c])
+        self.store = V.Store(self.dir)
+        self.store.next_cluster = 4
+        self.unknown("a.m4a", "화자2", 3)   # 그 사이 같은 녹음의 다른 화자가 묶음 3을 씀
+        self.run_sync([], reverts=[self.undone(c)])
+        got = {(x["file"], x["label"]): x["cluster"] for x in V.Store(self.dir).samples}
+        self.assertEqual(got[("a.m4a", "화자2")], 3)
+        self.assertNotEqual(got[("a.m4a", "화자1")], 3)
+        self.assertEqual(got[("b.m4a", "화자2")], 3)
+
+    def test_old_cluster_apply_without_label_id(self):
+        a = self.unknown("a.m4a", "화자1", 3); b = self.unknown("b.m4a", "화자2", 3)
+        V.confirm_unknown(self.store, 3, "민수")   # 이 기능 전 반영: labelId·was 없음
+        self.store.add(vec(), person="민수", source="call", file="call/x.m4a")   # 통화 등록 표본은 그대로
+        self.store.save()
+        c = lb(1, target="cluster", cluster=3, members=[{"device": "phone", "file": "a.m4a", "label": "화자1"}, {"device": "phone", "file": "b.m4a", "label": "화자2"}])
+        _, _ = self.run_sync([], reverts=[self.undone(c)])
+        s = V.Store(self.dir)
+        self.assertEqual([(x["file"], x["person"], x.get("label")) for x in s.samples],
+                         [("a.m4a", None, "화자1"), ("b.m4a", None, "화자2"), ("call/x.m4a", "민수", None)])
+
+    def test_guess_revert_writes_eval_and_ignores_not_undone_from_old_server(self):
+        dad = vec()
+        for _ in range(2): self.store.add(dad, person="아빠", source="call", file="call/x.m4a")
+        g = lb(4, speaker="아빠", person=None, kind="guess_right")
+        self.run_sync([g], embed=FakeEmbed(dad, sec=9.0))
+        self.store = V.Store(self.dir)
+        self.assertEqual(len(self.store.rows("아빠")), 3)
+        # 옛 서버: reverts를 몰라 최근 라벨을 다 준다 → undoneAt 없는 것은 건드리지 않는다
+        api, _ = self.run_sync([], reverts=[{**g, "appliedAt": "2026-11-19T10:00:00+09:00"}, self.undone(lb(9), revertedAt="2026-11-19T11:00:00+09:00")])
+        self.assertEqual(len(V.Store(self.dir).rows("아빠")), 3)
+        self.assertFalse(any(c[1].endswith("/reverted") for c in api.writes()))
+        self.store = V.Store(self.dir)
+        self.run_sync([], reverts=[self.undone(g)])
+        self.assertEqual(len(V.Store(self.dir).rows("아빠")), 2)
+        rows = [json.loads(x) for x in self.eval.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((rows[-1]["labelId"], rows[-1]["kind"], rows[-1]["undoneKind"]), (4, "undo", "guess_right"))
+
+    def test_revert_dry_run_and_server_without_reverts(self):
+        self.unknown("a.m4a", "화자1", 3); self.unknown("b.m4a", "화자2", 3)
+        c = lb(1, target="cluster", cluster=3, members=[])
+        self.run_sync([c])
+        self.store = V.Store(self.dir)
+        api, _ = self.run_sync([], dry_run=True, reverts=[self.undone(c)])
+        self.assertEqual(api.writes(), [])
+        self.assertTrue(all(x["person"] == "민수" for x in V.Store(self.dir).samples))
+        # 되돌림 목록을 못 읽어도 반영은 간다
+        def api2(method, path, body=None):
+            if "reverts" in path: raise OSError("400")
+            return [] if method == "GET" else {}
+        logs = []
+        self.assertEqual(L.sync(api2, log=logs.append, store=V.Store(self.dir), at_exit=False), [])
+        self.assertTrue(any("되돌린 화자 라벨 읽기 건너뜀" in x for x in logs))
+        self.assertFalse(any("화자 라벨 반영 건너뜀" in x for x in logs))
 
 
 if __name__ == "__main__":
