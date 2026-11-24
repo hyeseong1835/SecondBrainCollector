@@ -1,0 +1,98 @@
+{
+  "type": "collector",
+  "id": "win-naver-cafe",
+  "version": "1.0.0",
+  "name": "네이버 카페 글 (Windows)",
+  "min_host_version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "runtimes": {
+    "js": "main.js"
+  },
+  "capabilities": [
+    {
+      "id": "timer",
+      "required": true
+    },
+    {
+      "id": "http:apis.naver.com",
+      "required": true
+    },
+    {
+      "id": "secret:nid_aut",
+      "required": false
+    },
+    {
+      "id": "secret:nid_ses",
+      "required": false
+    }
+  ],
+  "outputs": [
+    {
+      "name": "article",
+      "kind": "event",
+      "schema_version": 1,
+      "columns": {
+        "cafe_id": "bigint",
+        "cafe_url": "text",
+        "cafe_name": "text",
+        "menu_id": "bigint",
+        "menu_name": "text",
+        "article_id": "bigint",
+        "subject": "text",
+        "writer": "text",
+        "url": "text",
+        "body": "text",
+        "body_status": "text",
+        "open": "boolean",
+        "read_count": "bigint",
+        "comment_count": "bigint",
+        "like_count": "bigint"
+      },
+      "label": "subject",
+      "identity": [
+        "cafe_id",
+        "article_id"
+      ]
+    }
+  ],
+  "description": "등록한 네이버 카페의 새 글(제목·작성자·시각·본문)을 주기적으로 모은다. 카페마다 읽을 게시판을 고를 수 있다. 회원 전용 글 본문은 네이버 로그인 쿠키(NID_AUT·NID_SES)를 비밀값에 넣어야 읽힌다.",
+  "settings": [
+    {
+      "key": "cafes",
+      "type": "list",
+      "default": [
+        "https://cafe.naver.com/chungkanggame"
+      ],
+      "label": "읽을 카페",
+      "description": "한 줄에 하나: 카페 주소 [게시판ID,…]. 게시판을 안 적으면 전체 글. 예) https://cafe.naver.com/chungkanggame 62,112 · https://cafe.naver.com/f-e/cafes/22694512/menus/62 · chungkanggame"
+    },
+    {
+      "key": "interval_min",
+      "type": "number",
+      "default": 30,
+      "label": "확인 주기(분)",
+      "description": "새 글을 확인하는 간격. 5분보다 짧게는 안 한다. 바꾸면 플러그인을 다시 불러올 때 적용."
+    },
+    {
+      "key": "fetch_body",
+      "type": "boolean",
+      "default": true,
+      "label": "본문도 읽기",
+      "description": "끄면 글 목록(제목·작성자·시각)만 남긴다."
+    }
+  ],
+  "x-secrets": [
+    {
+      "key": "nid_aut",
+      "label": "네이버 쿠키 NID_AUT",
+      "description": "회원 전용 글 본문용. 크롬에서 네이버 로그인 뒤 개발자 도구 › Application › Cookies › https://cafe.naver.com 의 NID_AUT 값. 이 PC에만 DPAPI로 저장하고 DB·서버로 보내지 않는다."
+    },
+    {
+      "key": "nid_ses",
+      "label": "네이버 쿠키 NID_SES",
+      "description": "위와 같은 곳의 NID_SES 값. 로그아웃하거나 만료되면 다시 넣는다."
+    }
+  ]
+}

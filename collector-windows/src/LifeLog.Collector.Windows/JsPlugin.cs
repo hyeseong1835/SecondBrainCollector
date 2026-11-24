@@ -20,6 +20,7 @@ public sealed class JsPlugin
     private readonly Dictionary<string, List<JsValue>> _handlers = new();
     private readonly List<System.Threading.Timer> _timers = new();
     private int _failures;
+    private int _generation;   // Stop마다 올린다. 멈춘 뒤 도착한 http 응답은 버린다
     public bool Disabled { get; private set; }
     public IEnumerable<string> SubscribedSources => _handlers.Keys;
 
@@ -54,6 +55,7 @@ public sealed class JsPlugin
 
     public void Stop()
     {
+        Interlocked.Increment(ref _generation);
         foreach (var t in _timers) t.Dispose();
         _timers.Clear();
         if (_engine is null || !_default.IsObject()) return;
@@ -95,11 +97,80 @@ public sealed class JsPlugin
         public EventApi @event { get; }
         public StateApi state { get; }
         public FileApi file { get; }
+        public SecretsApi secrets { get; }
 
         public Ctx(JsPlugin p, Host h)
         {
             _p = p; _h = h;
-            span = new SpanApi(p, h); @event = new EventApi(p, h); state = new StateApi(p, h); file = new FileApi(p, h);
+            span = new SpanApi(p, h); @event = new EventApi(p, h); state = new StateApi(p, h); file = new FileApi(p, h); secrets = new SecretsApi(p, h);
+        }
+
+        /// <summary>
+        /// 원시 기능 http(Documents/수집기 호스트 API.md 3절). 권한 `http:&lt;호스트&gt;`(`*.naver.com` 같은 와일드카드 가능).
+        /// ctx.http(url, { method?, headers?, body?, timeout_ms? }, res => …). 디스패처를 막지 않도록 비동기이고,
+        /// 콜백은 디스패처에서 { status, ok, text, error? }로 불린다(본문은 최대 4MB, 넘으면 자른다).
+        /// </summary>
+        public void http(string url, JsValue opts, JsValue callback)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "https" && uri.Scheme != "http"))
+                throw new InvalidOperationException("http 주소가 아닙니다: " + url);
+            if (!HttpAllowed(_h.GrantedOf(_p), uri.Host)) throw new InvalidOperationException("권한이 허용되지 않았습니다: http:" + uri.Host);
+            if (!callback.IsObject()) throw new InvalidOperationException("http 콜백이 없습니다");
+            var method = "GET"; string? body = null; var timeout = 20000; var headers = new List<(string, string)>();
+            if (opts.IsObject())
+            {
+                var o = opts.AsObject();
+                if (o.Get("method") is { } m && m.IsString()) method = m.AsString().ToUpperInvariant();
+                if (o.Get("body") is { } b && b.IsString()) body = b.AsString();
+                if (o.Get("timeout_ms") is { } t && t.IsNumber()) timeout = Math.Clamp((int)t.AsNumber(), 1000, 60000);
+                if (o.Get("headers") is { } hs && hs.IsObject())
+                    foreach (var (k, d) in hs.AsObject().GetOwnProperties())
+                        if (d.Value is { } v && !v.IsUndefined() && !v.IsNull()) headers.Add((k.ToString(), v.ToString()));
+            }
+            var gen = Volatile.Read(ref _p._generation);
+            _ = Task.Run(async () =>
+            {
+                Dictionary<string, object?> res;
+                try
+                {
+                    using var req = new HttpRequestMessage(new HttpMethod(method), uri);
+                    foreach (var (k, v) in headers)
+                        if (!req.Headers.TryAddWithoutValidation(k, v) && body is not null) { req.Content ??= new StringContent(body); req.Content.Headers.TryAddWithoutValidation(k, v); }
+                    if (body is not null && req.Content is null) req.Content = new StringContent(body);
+                    using var cts = new CancellationTokenSource(timeout);
+                    using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                    await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+                    var buf = new byte[MaxBody]; var n = 0;
+                    while (n < buf.Length) { var r = await stream.ReadAsync(buf.AsMemory(n), cts.Token); if (r <= 0) break; n += r; }
+                    var charset = resp.Content.Headers.ContentType?.CharSet;
+                    var enc = System.Text.Encoding.UTF8;
+                    try { if (!string.IsNullOrEmpty(charset)) enc = System.Text.Encoding.GetEncoding(charset.Trim('"')); } catch (ArgumentException) { }
+                    res = new() { ["status"] = (int)resp.StatusCode, ["ok"] = resp.IsSuccessStatusCode, ["text"] = enc.GetString(buf, 0, n), ["truncated"] = n >= buf.Length };
+                }
+                catch (Exception e) { res = new() { ["status"] = 0, ["ok"] = false, ["text"] = "", ["error"] = e.Message }; }
+                _h.Dispatcher.Post(() =>
+                {
+                    if (Volatile.Read(ref _p._generation) != gen || _p.Disabled || _p._engine is null) return;
+                    _p.Guard(() => _p._engine.Invoke(callback, JsValue.Undefined, [JsValue.FromObject(_p._engine, res)]));
+                });
+            });
+        }
+
+        private const int MaxBody = 4 * 1024 * 1024;
+        private static readonly HttpClient Http = new(new SocketsHttpHandler { UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
+        { Timeout = Timeout.InfiniteTimeSpan };
+
+        /// <summary>`http:apis.naver.com`은 그 호스트만, `http:*.naver.com`은 naver.com과 그 하위 호스트.</summary>
+        public static bool HttpAllowed(IEnumerable<string> granted, string host)
+        {
+            foreach (var cap in granted)
+            {
+                if (!cap.StartsWith("http:")) continue;
+                var pat = cap[5..];
+                if (string.Equals(pat, host, StringComparison.OrdinalIgnoreCase)) return true;
+                if (pat.StartsWith("*.") && (host.EndsWith(pat[1..], StringComparison.OrdinalIgnoreCase) || string.Equals(host, pat[2..], StringComparison.OrdinalIgnoreCase))) return true;
+            }
+            return false;
         }
 
         public void on(string source, JsValue handler)
@@ -251,6 +322,22 @@ public sealed class JsPlugin
             var text = System.Text.Encoding.UTF8.GetString(buf, 0, n);
             return JsValue.FromObject(_p._engine!, new Dictionary<string, object?> { ["text"] = text, ["next"] = from + n, ["size"] = size, ["eof"] = eof });
         }
+    }
+
+    /// <summary>
+    /// 이 PC에 DPAPI로 보관한 플러그인 비밀값(SecretStore). 권한 `secret:&lt;키&gt;` + 매니페스트 `x-secrets`에 선언한 키만.
+    /// 값은 사용자가 데스크톱 설정 화면에서 넣는다. 없으면 null.
+    /// </summary>
+    public sealed class SecretsApi
+    {
+        private readonly JsPlugin _p; private readonly Host _h;
+        public SecretsApi(JsPlugin p, Host h) { _p = p; _h = h; }
+        public string? get(string key)
+        {
+            _h.RequireCapability(_p, "secret:" + key);
+            return SecretStore.Get(_p.Manifest.Id, key);
+        }
+        public bool has(string key) => _h.HasCapability(_p, "secret:" + key) && SecretStore.Has(_p.Manifest.Id, key);
     }
 
     public sealed class StateApi
