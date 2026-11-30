@@ -207,9 +207,15 @@ public sealed class JsPlugin
             return _h.Spans.Open(_p.Manifest, o, start!.Value, cols).ToString();
         }
         public void update(string id, JsValue patch)
-            => _h.Spans.Update(Guid.Parse(id), _h.Now(), Json.ToCols(patch));
+        {
+            if (!_h.Spans.Update(Guid.Parse(id), _h.Now(), Json.ToCols(patch)))
+                _h.Log($"[{_p.Manifest.Id}] 열린 구간이 아니어서 update를 건너뜀: {id}");
+        }
         public void close(string id, JsValue end)
-            => _h.Spans.Close(Guid.Parse(id), Json.ToTime(end) ?? _h.Now());
+        {
+            if (!_h.Spans.Close(Guid.Parse(id), Json.ToTime(end) ?? _h.Now()))
+                _h.Log($"[{_p.Manifest.Id}] 열린 구간이 아니어서 close를 건너뜀: {id}");
+        }
         public string put(string output, JsValue row, JsValue? opts = null)
         {
             var (o, cols, start, end) = _h.ParseRow(_p, output, row, needStart: true, needEnd: true);

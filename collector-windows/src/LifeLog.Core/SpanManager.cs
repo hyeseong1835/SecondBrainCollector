@@ -37,17 +37,22 @@ public sealed class SpanManager
         return id;
     }
 
-    public void Update(Guid id, DateTimeOffset now, IReadOnlyDictionary<string, object?> patch)
+    /// <summary>열린 구간이 아니면(이미 닫혔거나 모름) 아무것도 안 하고 false. 예외를 내면 플러그인이 같은 id로
+    /// 계속 실패하다 연속 실패로 꺼진다(2026-11-18 win-window가 한 번의 시간 초과 뒤 그렇게 꺼짐).</summary>
+    public bool Update(Guid id, DateTimeOffset now, IReadOnlyDictionary<string, object?> patch)
     {
-        if (!_open.TryGetValue(id, out var s)) throw new InvalidOperationException("열린 구간이 아닙니다: " + id);
+        if (!_open.TryGetValue(id, out var s)) return false;
         foreach (var (k, v) in patch) s.Cols[k] = v;
         _q.EnqueueUpsert(Row.From(s.Table, _device, s.Id, s.Start, Max(now, s.Start), s.Cols));
+        return true;
     }
 
-    public void Close(Guid id, DateTimeOffset end)
+    /// <summary>열린 구간이 아니면 아무것도 안 하고 false(같은 구간을 두 번 닫아도 안전).</summary>
+    public bool Close(Guid id, DateTimeOffset end)
     {
-        if (!_open.Remove(id, out var s)) throw new InvalidOperationException("열린 구간이 아닙니다: " + id);
+        if (!_open.Remove(id, out var s)) return false;
         _q.EnqueueUpsert(Row.From(s.Table, _device, s.Id, s.Start, Max(end, s.Start), s.Cols));
+        return true;
     }
 
     /// <summary>열린 구간 전부를 end = now로 다시 보낸다. 주기(기본 1분)마다 호스트가 부른다.</summary>
