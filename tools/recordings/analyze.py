@@ -85,6 +85,7 @@ import pipelines as P
 import eta as E
 import sbpaths
 import discordmeta as DM
+import person_hints as PH
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 A = sbpaths.TOOLS   # 도구·모델(옮기지 않음)
@@ -329,6 +330,73 @@ def bundle_hints(call, b: "B.Bundle", tmp: Path) -> Path | None:
     path = tmp / "hints.json"
     path.write_text(json.dumps(h, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+PERSON_HINTS: dict[str, list[str]] | None = None
+
+
+def load_person_hints(call) -> dict[str, list[str]]:
+    """사람별 확인된 글 기반 상위 단어 힌트(실행당 1회 조회, 실패 시 빈 dict)."""
+    global PERSON_HINTS
+    if PERSON_HINTS is None:
+        PERSON_HINTS = PH.load_from_api(call)
+    return PERSON_HINTS
+
+
+def bundle_item_hints(call, b: "B.Bundle", tmp: Path) -> tuple[Path | None, list[Path | None]]:
+    """묶음의 기본 힌트 파일과 파일별 힌트 파일 목록을 만든다(10번 확정: 디스코드·통화 우선).
+    - discord-bot: 참가자 전원 이름 + 각 화자 트랙에는 그 사람만의 상위 단어를 합쳐 트랙별 파일 생성.
+    - call: 통화 상대 + '나'의 상위 단어를 기존 단어장 힌트와 합쳐 묶음 힌트 생성.
+    - 대면 녹음(phone·laptop-mic·discord-output): 보류(기존 bundle_hints 그대로).
+    """
+    base_path = bundle_hints(call, b, tmp)
+    if not P.wants_hints(CHOSEN.pipe, CHOSEN.settings):
+        return base_path, []
+    if b.source not in ("discord-bot", "call"):
+        return base_path, []
+
+    p_map = load_person_hints(call)
+    base_dict = json.loads(base_path.read_text(encoding="utf-8")) if base_path and base_path.exists() else {"prompt": "", "ids": [], "fixes": []}
+    max_terms = int(CHOSEN.settings.get("hintMax") or PH.DEFAULT_MAX_TERMS)
+    max_chars = int(CHOSEN.settings.get("hintChars") or PH.DEFAULT_MAX_CHARS)
+
+    if b.source == "call":
+        import callnames as CN
+        partner = CN.partner(b.items[0].path)
+        words = list(p_map.get(partner) or []) + list(p_map.get("나") or [])
+        if not words:
+            return base_path, []
+        merged = PH.merge_prompt_hints(base_dict, participants=[partner], person_words=words, max_terms=max_terms, max_chars=max_chars)
+        if not merged["prompt"] and not merged["fixes"]:
+            return base_path, []
+        out = tmp / "hints.json"
+        out.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+        return out, []
+
+    # discord-bot: 참가자 전원 이름은 모든 트랙에, 사람별 단어는 해당 화자 트랙에만
+    participants = [s for s in dict.fromkeys(it.speaker for it in b.items if it.speaker)]
+    if not participants and not p_map:
+        return base_path, []
+    cache: dict[str, Path | None] = {}
+    per_item: list[Path | None] = []
+    for it in b.items:
+        spk = it.speaker or ""
+        if spk not in cache:
+            merged = PH.merge_prompt_hints(
+                base_dict,
+                participants=participants,
+                person_words=p_map.get(spk) or [],
+                max_terms=max_terms,
+                max_chars=max_chars,
+            )
+            if not merged["prompt"] and not merged["fixes"]:
+                cache[spk] = None
+            else:
+                hp = tmp / f"hints-spk-{len(cache)}.json"
+                hp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+                cache[spk] = hp
+        per_item.append(cache[spk])
+    return base_path, per_item
 
 
 def mark_used(call, ids: set):
@@ -590,10 +658,14 @@ class Job:
     error: BaseException | None = None
     t0: float = 0.0
     diar: tuple | None = None     # 화자 분리 갈래: (묶음 wav, Future → (turns, embs))
+    item_hints: list = field(default_factory=list)   # 파일별 힌트 파일(디스코드 트랙별 사람 힌트)
 
     @property
     def dir(self) -> Path:
         return Path(self.tmp.name)
+
+    def hints_for(self, k: int) -> Path | None:
+        return self.item_hints[k] if k < len(self.item_hints) else self.hints
 
     def words(self) -> bool:
         return self.b.source in SPEAKER_SOURCES
@@ -608,7 +680,7 @@ def prep_job(j: Job, call):
     j.t0 = time.time()
     j.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)   # 백신·색인기가 임시 파일을 잡고 있어도 멈추지 않게
     try:
-        j.hints = bundle_hints(call, j.b, j.dir)
+        j.hints, j.item_hints = bundle_item_hints(call, j.b, j.dir)
         j.wavs = [j.dir / f"p{k}.wav" for k in range(len(j.b.items))]
         with ThreadPoolExecutor(min(WAV_THREADS, len(j.wavs)) or 1) as ex:
             ms = list(ex.map(lambda k: to_wav(j.b.items[k].path, j.wavs[k]), range(len(j.wavs))))
@@ -629,10 +701,10 @@ def transcribe_group(js: list, tmp: Path, tag: str = "g"):
         for j in live:
             try:
                 parts = []
-                for wav in j.wavs:
+                for k, wav in enumerate(j.wavs):
                     n += 1
                     progress("step", stage="transcribe", file=n, files=files, groupFiles=files)
-                    parts.append(transcribe(wav, j.dir, words=j.words(), hints=j.hints, used=j.used, on_progress=transcribe_reporter(n, files, groupFiles=files)))
+                    parts.append(transcribe(wav, j.dir, words=j.words(), hints=j.hints_for(k), used=j.used, on_progress=transcribe_reporter(n, files, groupFiles=files)))
                 j.parts = parts
             except Exception as e:
                 j.error = e
@@ -640,7 +712,7 @@ def transcribe_group(js: list, tmp: Path, tag: str = "g"):
     items = [(j, k) for j in live for k in range(len(j.wavs))]
     progress("step", stage="transcribe", file=1, files=1, groupFiles=files)
     try:
-        res = P.run_many(CHOSEN.pipe, CHOSEN.settings, [{"wav": j.wavs[k], "words": j.words(), "hints": j.hints} for j, k in items], tmp, tools=A,
+        res = P.run_many(CHOSEN.pipe, CHOSEN.settings, [{"wav": j.wavs[k], "words": j.words(), "hints": j.hints_for(k)} for j, k in items], tmp, tools=A,
                          on_progress=transcribe_reporter(1, 1, groupFiles=files), run_options=CHOSEN.run_options, tag=tag)
     except RuntimeError as e:
         if len(live) == 1:

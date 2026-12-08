@@ -11,6 +11,10 @@
 - analyze.py와 같은 잠금(runlock)을 잡는다: 전사와 GPU를 같이 쓰지 않게.
 - --hints H.json: 단어장 힌트 파일(pipelines.py 약속 {prompt, fixes: [{id, wrong, right}], ids})을 손으로 써서 hints 파이프라인에 넘긴다(서버 단어장은 읽지 않음).
   힌트 켬/끔은 설정 버전의 useHints로 가른다(같은 파이프라인의 두 설정 버전을 나란히).
+- --ref R.json: 고친 구간 등 정답 구간 JSON과 비교해 CER(공백 제외/포함)·WER·용어 적중률(--terms 또는 --hints)을 표와 --json에 더한다.
+  --start·--duration을 주면 정답 구간 시각도 조각 기준(0부터)으로 자동 이동·필터링한다.
+- --eval-only: 오디오 전사를 건너뛰고 입력(JSON)을 바로 평가한다(--pipeline 불필요, runlock 안 잡음).
+  --correction C.json을 함께 주면 원문과 교정 층 적용 결과를 나란히 비교한다.
 - --json은 실행 하나가 끝날 때마다 다시 쓴다(중간에 실패해도 돈 결과는 남게).
 - 실행 옵션(2026-11-18): --pipeline 'whisper-lite@1#1?parallel=2&yield=false'처럼 ? 뒤에 키=값(&로 여럿). 없으면 매니페스트 기본값
   (이 기기 설정 파일의 runOptions는 쓰지 않는다: 비교가 기기 설정에 흔들리지 않게). 같은 설정 버전을 동시 실행 수만 바꿔 나란히 잴 때.
@@ -19,6 +23,7 @@ import argparse, importlib.util, json, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import analyze as AN
+import evalmetrics as EM
 import pipelines as P
 import runlock
 import speakers as SP
@@ -81,32 +86,103 @@ def run_one(c: "AN.Chosen", wav: Path, words: bool, hints: Path | None = None) -
             "stats": stats, "segments": shown}
 
 
+def _fmt_pct(v) -> str:
+    return f"{v:.1f}%" if isinstance(v, (int, float)) else "—"
+
+
 def table(rows: list) -> str:
+    has_eval = any(r.get("eval") for r in rows)
+    has_terms = any(r.get("eval") and "termHitRate" in r["eval"] for r in rows)
     cols = ["조각", "파이프라인", "시간(초)", "구간", "글자", "말(초)", "글자/초", "최대 구절 반복", "최대 같은 글자", "압축률", "suspect 구간"]
+    if has_eval:
+        cols += ["CER", "공백CER", "WER", "비교구간"]
+        if has_terms:
+            cols.append("용어적중")
     out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in rows:
         m = r["metrics"]
         run = "".join(f" {k}={v}" for k, v in (r.get("runOptions") or {}).items())
-        out.append("| " + " | ".join(str(x) for x in (r["clip"], f"{r['pipeline']}#{r['settingsVersion']}{run}", r["seconds"], m["segments"], m["chars"],
-                                                         m["speechSec"], m["charsPerSec"], m["phraseRepeat"], m["charRun"], m["compression"], m["suspect"])) + " |")
+        vals = [r["clip"], f"{r['pipeline']}#{r['settingsVersion']}{run}", r["seconds"], m["segments"], m["chars"],
+                m["speechSec"], m["charsPerSec"], m["phraseRepeat"], m["charRun"], m["compression"], m["suspect"]]
+        if has_eval:
+            ev = r.get("eval") or {}
+            vals += [_fmt_pct(ev.get("cer")), _fmt_pct(ev.get("cerSpace")), _fmt_pct(ev.get("wer")),
+                     f"{ev.get('matchedSegments', 0)}/{ev.get('refSegments', 0)}" if ev else "—"]
+            if has_terms:
+                if ev and "termHitRate" in ev:
+                    vals.append(f"{_fmt_pct(ev.get('termHitRate'))} ({ev.get('termHits', 0)}/{ev.get('termTotal', 0)})")
+                else:
+                    vals.append("—")
+        out.append("| " + " | ".join(str(x) for x in vals) + " |")
     return "\n".join(out)
+
+
+def eval_only(inputs: list[str], refs: list[dict] | None, terms: list[str], correction_path: Path | None) -> list[dict]:
+    """전사 결과 JSON 파일을 읽어 지표와 오류율을 계산한다."""
+    corr = json.loads(correction_path.read_text(encoding="utf-8")) if correction_path else None
+    rows: list[dict] = []
+    for src in inputs:
+        for base in EM.load_eval_rows(Path(src)):
+            segs = base["segments"]
+            _, m = measure(segs, words=False)
+            r = dict(base)
+            r["metrics"] = m
+            if refs is not None:
+                r["eval"] = EM.evaluate(refs, segs, terms=terms or None)
+            rows.append(r)
+            if corr is not None:
+                c_segs, applied = EM.apply_correction_layer(segs, corr)
+                _, cm = measure(c_segs, words=False)
+                cr = dict(base)
+                cr["pipeline"] = f"{base['pipeline']}+교정({applied})"
+                cr["segments"] = c_segs
+                cr["metrics"] = cm
+                if refs is not None:
+                    cr["eval"] = EM.evaluate(refs, c_segs, terms=terms or None)
+                rows.append(cr)
+    return rows
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("inputs", nargs="+", help="녹음 조각(wav·m4a 등)")
-    ap.add_argument("--pipeline", action="append", required=True, help="<이름>@<버전>[#설정 버전] (여러 번)")
+    ap.add_argument("inputs", nargs="+", help="녹음 조각(wav·m4a 등) 또는 --eval-only 시 전사 결과 JSON")
+    ap.add_argument("--pipeline", action="append", help="<이름>@<버전>[#설정 버전] (여러 번, --eval-only 제외 필수)")
     ap.add_argument("--start", type=float, help="입력의 이 초부터")
     ap.add_argument("--duration", type=float, help="이 초만큼")
     ap.add_argument("--words", action="store_true", help="단어 단위 전사(phone·call·laptop-mic과 같음)")
     ap.add_argument("--show", type=int, default=0, help="파이프라인마다 앞 N 구간을 보인다")
     ap.add_argument("--hints", help="단어장 힌트 파일(hints 파이프라인에만, useHints가 꺼진 설정 버전은 빼고)")
+    ap.add_argument("--ref", help="정답 구간 JSON(고친 구간 등). CER·공백CER·WER을 계산한다")
+    ap.add_argument("--all-ref", action="store_true", help="--ref에 edited=true가 있어도 전체 구간을 정답으로 쓴다")
+    ap.add_argument("--terms", help="용어 적중률을 잴 용어(파일 경로 또는 쉼표 목록). 없으면 --hints에서 추출")
+    ap.add_argument("--eval-only", action="store_true", help="오디오 전사 없이 입력 JSON의 지표·오류율만 잰다")
+    ap.add_argument("--correction", help="--eval-only에서 원문에 적용할 교정 층 JSON(원문과 교정 후를 나란히 비교)")
     ap.add_argument("--json", help="전체 결과(구간 포함)를 이 파일로")
     a = ap.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     except (AttributeError, ValueError):
         pass
+    refs = None
+    if a.ref:
+        refs = EM.load_refs(Path(a.ref), only_edited=not a.all_ref)
+        if not a.eval_only:
+            refs = EM.shift_and_filter_refs(refs, a.start, a.duration)
+    terms = EM.load_terms(a.terms, Path(a.hints) if a.hints else None)
+    if a.eval_only:
+        rows = eval_only(a.inputs, refs, terms, Path(a.correction) if a.correction else None)
+        if a.json:
+            Path(a.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(table(rows))
+        if a.show:
+            for r in rows:
+                print(f"\n## {r['clip']} × {r['pipeline']}#{r['settingsVersion']}")
+                for s in r["segments"][:a.show]:
+                    print(f"  {s['startMs'] / 1000:7.1f}–{s['endMs'] / 1000:7.1f}{' [의심]' if s.get('suspect') else ''}  {s['text']}"
+                          + (f"  (원래: {s['original']})" if s.get("original") else ""))
+        return
+    if not a.pipeline:
+        ap.error("--eval-only가 아니면 --pipeline이 하나 이상 필요합니다.")
     pipes = P.discover(warn=lambda m: print("  " + m, file=sys.stderr))
     try:
         chosen = []
@@ -139,6 +215,8 @@ def main():
                         print("   실패:", str(e)[-300:], flush=True)
                         continue
                     r["clip"] = label
+                    if refs is not None:
+                        r["eval"] = EM.evaluate(refs, r["segments"], terms=terms or None)
                     rows.append(r)
                     print(f"   {r['seconds']}초" + (" " + json.dumps(r["stats"], ensure_ascii=False) if r["stats"] else ""), flush=True)
                     if a.json: Path(a.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
