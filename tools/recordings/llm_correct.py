@@ -415,29 +415,10 @@ def correct_segments(
     }
 
 
-def _api_request(url: str, key: str, *, method: str = "GET", body: dict | None = None):
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("X-API-Key", key)
-    if data is not None:
-        req.add_header("Content-Type", "application/json; charset=utf-8")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def _load_api_config() -> tuple[str, str]:
-    base = os.environ.get("SECONDBRAIN_API_URL") or ""
-    key = os.environ.get("SECONDBRAIN_API_KEY") or ""
-    if base and key:
-        return base.rstrip("/"), key
-    cfg_path = Path.home() / ".secondbrain" / "config.json"
-    if cfg_path.exists():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        base = base or cfg.get("apiUrl") or cfg.get("url") or ""
-        key = key or cfg.get("apiKey") or cfg.get("key") or ""
-    if not base or not key:
-        raise RuntimeError("API URL/키를 찾지 못했습니다(SECONDBRAIN_API_URL/KEY 또는 ~/.secondbrain/config.json).")
-    return base.rstrip("/"), key
+def _api_call():
+    """analyze.py와 동일한 API 클라이언트(sbpaths.api_json + Authorization: Bearer)."""
+    from analyze import api
+    return api()
 
 
 def _parse_pipeline_spec(spec: str) -> tuple[str, str, int]:
@@ -517,7 +498,7 @@ def main():
     if not (a.device and a.rec_file and a.pipeline):
         ap.error("--in 또는 (--device, --file, --pipeline)을 지정하세요.")
 
-    base, key = _load_api_config()
+    call = _api_call()
     p_name, p_ver, p_sv = _parse_pipeline_spec(a.pipeline)
     qs = urllib.parse.urlencode({
         "device": a.device,
@@ -526,7 +507,7 @@ def main():
         "version": p_ver,
         "settingsVersion": p_sv,
     })
-    detail = _api_request(f"{base}/api/recordings/detail?{qs}", key)
+    detail = call("GET", f"/api/recordings/detail?{qs}")
     if not detail:
         sys.exit("해당 녹음 분석 결과를 찾지 못했습니다.")
     segs = detail[0].get("segments") or []
@@ -543,18 +524,13 @@ def main():
 
     if vocab_hints is None:
         try:
-            vocab_hints = _api_request(
-                f"{base}/api/vocab/pick",
-                key,
-                method="POST",
-                body={"people": participants, "max": 30, "maxChars": 400},
-            )
-        except urllib.error.URLError:
+            vocab_hints = call("POST", "/api/vocab/pick", {"people": participants, "max": 30, "maxChars": 400})
+        except Exception:
             vocab_hints = None
 
     person_hints_map = None
     try:
-        all_ph = PH.load_from_api(lambda m, p: _api_request(f"{base}{p}", key, method=m))
+        all_ph = PH.load_from_api(call)
         relevant = {p: all_ph[p] for p in [*participants, "나"] if p in all_ph}
         if relevant:
             person_hints_map = relevant
@@ -588,22 +564,17 @@ def main():
                 "correctedPhrase": pair["to"],
             })
 
-    saved = _api_request(
-        f"{base}/api/recordings/llm-correction",
-        key,
-        method="PUT",
-        body={
-            "device": a.device,
-            "file": a.rec_file,
-            "pipeline": p_name,
-            "version": p_ver,
-            "settingsVersion": p_sv,
-            "provider": result["provider"],
-            "model": result["model"],
-            "segmentHash": result["segmentHash"],
-            "edits": flat_edits,
-        },
-    )
+    saved = call("PUT", "/api/recordings/llm-correction", {
+        "device": a.device,
+        "file": a.rec_file,
+        "pipeline": p_name,
+        "version": p_ver,
+        "settingsVersion": p_sv,
+        "provider": result["provider"],
+        "model": result["model"],
+        "segmentHash": result["segmentHash"],
+        "edits": flat_edits,
+    })
     print(json.dumps(saved, ensure_ascii=False))
 
 

@@ -492,8 +492,8 @@ def who(cluster: int, person: str):
 
 
 def _api_call():
-    from analyze import api_client
-    return api_client()
+    from analyze import api
+    return api()
 
 
 def recluster_unknown(threshold: float, push: bool = False):
