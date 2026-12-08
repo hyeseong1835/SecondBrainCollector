@@ -491,6 +491,44 @@ def who(cluster: int, person: str):
     print(f"묶음 {cluster}의 표본 {n}개 → {person}")
 
 
+def _api_call():
+    from analyze import api_client
+    return api_client()
+
+
+def recluster_unknown(threshold: float, push: bool = False):
+    """모르는 화자 묶음을 지정한 일치도(threshold)로 처음부터 다시 묶고, --push면 서버에 올린다."""
+    if not (0.3 <= threshold <= 0.95):
+        sys.exit("threshold는 0.30~0.95 사이여야 합니다.")
+    store = V.Store(VOICES)
+    total = V.recluster(store, threshold=threshold)
+    store.unknown_threshold = round(float(threshold), 3)
+    store.save()
+    groups = V.unknown_groups(store)
+    print(f"일치도 {threshold:.2f}로 다시 묶음: 전체 {total}개 중 여러 녹음 묶음 {len(groups)}개")
+    if push:
+        import labels as LB
+        LB.push_clusters(_api_call(), store)
+
+
+def split_unknown_cmd(cluster: int, raw_members: list[str], push: bool = False):
+    """모르는 화자 묶음에서 지정한 'file|label' 표본들을 새 묶음으로 분리하고, --push면 서버에 올린다."""
+    pairs = []
+    for item in raw_members:
+        f, sep, l = item.rpartition("|")
+        if not sep or not f or not l:
+            sys.exit(f"--member 형식은 'file|label': {item}")
+        pairs.append((f, l))
+    store = V.Store(VOICES)
+    n, new_c = V.split_unknown(store, cluster, pairs)
+    if n > 0:
+        store.save()
+    print(f"묶음 {cluster}에서 표본 {n}개 분리 → 새 묶음 {new_c}")
+    if push:
+        import labels as LB
+        LB.push_clusters(_api_call(), store)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -506,6 +544,8 @@ if __name__ == "__main__":
     eb.add_argument("--redo", action="store_true"); eb.add_argument("--dry-run", action="store_true"); eb.add_argument("files", nargs="*")
     al = sub.add_parser("alias"); al.add_argument("name"); al.add_argument("person", nargs="?"); al.add_argument("--remove", action="store_true")
     vc = sub.add_parser("voice-checks"); vc.add_argument("--json", action="store_true"); vc.add_argument("--push", action="store_true")
+    rc = sub.add_parser("recluster"); rc.add_argument("--threshold", type=float, default=V.UNKNOWN_SAME); rc.add_argument("--push", action="store_true")
+    sp = sub.add_parser("split-unknown"); sp.add_argument("cluster", type=int); sp.add_argument("--member", action="append", required=True); sp.add_argument("--push", action="store_true")
     a = ap.parse_args()
     if a.cmd == "enroll": enroll(a.max_calls)
     elif a.cmd == "test": test(Path(a.file), a.speakers)
@@ -517,4 +557,6 @@ if __name__ == "__main__":
         if not a.remove and not a.person: ap.error("alias 별칭 사람이름 (또는 --remove 별칭)")
         alias(a.name, a.person, a.remove)
     elif a.cmd == "voice-checks": voice_checks(a.json, a.push)
+    elif a.cmd == "recluster": recluster_unknown(a.threshold, a.push)
+    elif a.cmd == "split-unknown": split_unknown_cmd(a.cluster, a.member, a.push)
     else: who(a.cluster, a.person)

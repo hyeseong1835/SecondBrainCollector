@@ -189,21 +189,43 @@ class UnknownTests(unittest.TestCase):
         return V.add_unknown(self.store, file, None, "laptop-mic", {k: (v, 20.0) for k, v in voices_.items()})
 
     def test_group_across_recordings(self):
-        self.add("laptop-mic/1.m4a", 화자1=near(self.roommate, 0.85), 화자2=near(self.other, 0.85))
-        self.add("laptop-mic/2.m4a", 화자1=near(self.roommate, 0.85))
-        self.add("laptop-mic/3.m4a", 화자2=near(self.roommate, 0.85))
+        self.add("laptop-mic/1.m4a", 화자1=near(self.roommate, 0.9), 화자2=near(self.other, 0.9))
+        self.add("laptop-mic/2.m4a", 화자1=near(self.roommate, 0.9))
+        self.add("laptop-mic/3.m4a", 화자2=near(self.roommate, 0.9))
         g = V.unknown_groups(self.store)
         self.assertEqual(len(g), 1)
         self.assertEqual(g[0]["files"], ["laptop-mic/1.m4a", "laptop-mic/2.m4a", "laptop-mic/3.m4a"])
         self.assertEqual(len(V.unknown_groups(self.store, min_files=1)), 2)
         # 같은 녹음을 다시 처리하면 바꿔 넣는다
-        self.add("laptop-mic/1.m4a", 화자1=near(self.roommate, 0.85))
+        self.add("laptop-mic/1.m4a", 화자1=near(self.roommate, 0.9))
         self.assertEqual(sum(1 for s in self.store.samples if s["file"] == "laptop-mic/1.m4a"), 1)
         # 이름을 정하면 등록된 사람이 된다
         n = V.confirm_unknown(self.store, g[0]["cluster"], "룸메이트")
         self.assertEqual(n, 3)
         self.assertEqual(self.store.people()["룸메이트"][1], 3)
         self.assertEqual(V.unknown_groups(self.store), [])
+
+    def test_split_unknown_and_custom_threshold(self):
+        self.add("laptop-mic/1.m4a", 화자1=near(self.roommate, 0.92))
+        self.add("laptop-mic/2.m4a", 화자1=near(self.roommate, 0.92))
+        self.add("laptop-mic/3.m4a", 화자1=near(self.roommate, 0.92))
+        g = V.unknown_groups(self.store)
+        self.assertEqual(len(g), 1)
+        cid = g[0]["cluster"]
+        moved, new_c = V.split_unknown(self.store, cid, [("laptop-mic/2.m4a", "화자1")])
+        self.assertEqual(moved, 1)
+        self.assertGreater(new_c, cid)
+        g2 = V.unknown_groups(self.store, min_files=1)
+        by_c = {x["cluster"]: x["files"] for x in g2}
+        self.assertEqual(by_c[cid], ["laptop-mic/1.m4a", "laptop-mic/3.m4a"])
+        self.assertEqual(by_c[new_c], ["laptop-mic/2.m4a"])
+
+        with tempfile.TemporaryDirectory() as td:
+            st = V.Store(Path(td))
+            st.unknown_threshold = 0.75
+            st.save()
+            st2 = V.Store(Path(td))
+            self.assertEqual(st2.unknown_threshold, 0.75)
 
     def test_same_recording_never_one_cluster(self):
         e = near(self.roommate, 0.95)

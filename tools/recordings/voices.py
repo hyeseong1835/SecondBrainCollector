@@ -61,7 +61,7 @@ SURE = 0.6               # 대면 녹음 화자와 사람 평균이 이 이상(+
 MARGIN = 0.08
 GUESS = 0.45             # 이 이상이면 이름 + 추정
 MIN_UNKNOWN_SEC = 5.0
-UNKNOWN_SAME = 0.6       # 모르는 화자 표본끼리 이 이상이면 같은 묶음
+UNKNOWN_SAME = 0.68      # 모르는 화자 표본끼리 이 이상이면 같은 묶음(2026-12-08: 0.60→0.68 강화, 사용자 설정은 voices.json unknownThreshold)
 GRADES = {"call": "call", "phone": "face", "laptop-mic": "face"}   # 원천 → 음질 갈래. discord-*는 "discord"
 # 목소리 동명이인 신호(voice_checks, 2026-11-19). 실제 동명이인 표본으로 맞춘 값이 아니다: python speakers.py voice-checks로 유사도를 보고 다시 맞춘다
 VOICE_CHECK_MIN_SEC = MIN_ENROLL_SEC   # 무리가 이만큼은 말해야 한 목소리로 본다(통화 하나 등록 기준과 같다. 라벨 표본 3초짜리 하나로는 안 걸림)
@@ -97,6 +97,7 @@ class Store:
         self.samples, self.emb = [], np.zeros((0, DIM), np.float32)
         self.next_id, self.next_cluster = 1, 1
         self.aliases = {}   # 별칭 → 사람 이름
+        self.unknown_threshold = None   # 사용자 지정 모르는 화자 묶음 일치도(None이면 UNKNOWN_SAME)
         j, n = self.folder / "voices.json", self.folder / "voices.npy"
         if j.exists():
             d = json.loads(j.read_text(encoding="utf-8"))
@@ -104,6 +105,8 @@ class Store:
             self.next_id, self.next_cluster = d.get("nextId", len(self.samples) + 1), d.get("nextCluster", 1)
             self.aliases = dict(d.get("aliases") or {})
             self.aliases.pop(ME_NAME, None)   # '나'는 별칭이 될 수 없다(set_alias 막기 전에 생긴 것은 버림)
+            if isinstance(d.get("unknownThreshold"), (int, float)):
+                self.unknown_threshold = float(d["unknownThreshold"])
             self.emb = np.load(n).astype(np.float32) if n.exists() else np.zeros((0, DIM), np.float32)
             k = min(len(self.samples), len(self.emb))
             self.samples, self.emb = self.samples[:k], self.emb[:k]
@@ -114,6 +117,8 @@ class Store:
         with open(n.with_suffix(".tmp.npy"), "wb") as f: np.save(f, self.emb.astype(np.float32))
         os.replace(n.with_suffix(".tmp.npy"), n)
         body = {"version": 1, "dim": DIM, "nextId": self.next_id, "nextCluster": self.next_cluster, "aliases": self.aliases, "samples": self.samples}
+        if self.unknown_threshold is not None:
+            body["unknownThreshold"] = round(float(self.unknown_threshold), 3)
         j.with_suffix(".tmp").write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(j.with_suffix(".tmp"), j)
 
@@ -396,7 +401,8 @@ def add_unknown(store: Store, file: str, at: str | None, source: str, unnamed: d
             if any(store.samples[i].get("file") == file for i in rows): continue   # 한 녹음 안의 다른 화자는 다른 사람
             x = float(unit(store.emb[rows].mean(axis=0)) @ e)
             if x > best: best, cid = x, c
-        if best < UNKNOWN_SAME:
+        thr = store.unknown_threshold if store.unknown_threshold is not None else UNKNOWN_SAME
+        if best < thr:
             cid = store.next_cluster; store.next_cluster += 1
         added.append(store.add(e, person=None, source=source, file=file, at=at, sec=round(sec, 1), label=label, cluster=cid))
     return added
@@ -443,6 +449,22 @@ def confirm_unknown(store: Store, cluster: int, person: str) -> int:
         if s["person"] is None and s.get("cluster") == cluster:
             s["person"] = person; s["confirmed"] = True; s.pop("cluster", None); s.pop("label", None); n += 1
     return n
+
+
+def split_unknown(store: Store, cluster: int, members: list[tuple[str, str]]) -> tuple[int, int]:
+    """모르는 화자 묶음에서 지정한 (file, label) 표본들을 떼어내 새 묶음으로 분리한다. → (옮긴 수, 새 묶음 번호)"""
+    wanted = {(f, l) for f, l in members if f and l}
+    if not wanted:
+        return 0, 0
+    new_cluster = store.next_cluster
+    n = 0
+    for s in store.samples:
+        if s["person"] is None and s.get("cluster") == cluster and (s.get("file"), s.get("label")) in wanted:
+            s["cluster"] = new_cluster
+            n += 1
+    if n > 0:
+        store.next_cluster += 1
+    return n, (new_cluster if n > 0 else 0)
 
 
 # ---- 화자 라벨 되돌리기 ----
