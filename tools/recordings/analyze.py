@@ -956,12 +956,12 @@ def main():
         runlock.release()
 
 
-def load_favorites(call):
-    """서버 즐겨찾기 (출처, 이름). 못 읽으면 None(그러면 자동 휴지통 이동을 하지 않는다)."""
+def load_collected(call):
+    """서버 녹음 모음에 든 (출처, 이름). 못 읽으면 None(그러면 자동 휴지통 이동을 하지 않는다)."""
     try:
-        return T.favorites(call("GET", "/api/recordings/favorites"))
+        return T.collected(call("GET", "/api/recordings/collected"))
     except Exception as e:
-        print(f"  즐겨찾기를 읽지 못해 말소리 없는 묶음을 휴지통으로 옮기지 않습니다: {str(e)[-200:]}")
+        print(f"  녹음 모음을 읽지 못해 말소리 없는 묶음을 휴지통으로 옮기지 않습니다: {str(e)[-200:]}")
         return None
 
 
@@ -980,7 +980,7 @@ def sweep_silent(a, call):
     """이미 전사된 묶음 중 말소리 없는 것(서버 분석 글 0자, 결과가 여럿이면 모두)을 휴지통으로. 묶음 파일이 이 PC에 모두 있을 때만."""
     rows = call("GET", "/api/recordings?from=2000-01-01&to=2100-01-01") or []
     now = epoch_ms(dt.datetime.now().astimezone())
-    gone, keep, favs = T.listed(ROOT), T.kept(ROOT), load_favorites(call)
+    gone, keep, favs = T.listed(ROOT), T.kept(ROOT), load_collected(call)
     if favs is None: return
     rule, local = bundle_rule(lambda path: call("GET", path)), {}
     n, n_files = 0, 0
@@ -992,7 +992,7 @@ def sweep_silent(a, call):
         paths = [ROOT / src / f["file"].removeprefix(pre) for f in files]
         names = [p.name for p in paths]
         when = r["startedAt"][:16].replace("T", " ")
-        if all((src, x) in gone for x in names) or T.protected({(src, x) for x in names}, keep, favs): continue   # 되살린 것·즐겨찾기는 그대로
+        if all((src, x) in gone for x in names) or T.protected({(src, x) for x in names}, keep, favs): continue   # 되살린 것·모음에 든 것은 그대로
         missing = [x for x, p in zip(names, paths) if not p.exists()]
         if missing:
             print(f"  건너뜀 {src} {when}: 이 PC에 없는 파일 {len(missing)}개({missing[0]}…)"); continue
@@ -1194,7 +1194,7 @@ def run_jobs(a, call, jobs, n_done, n_progress):
             progress("done", i=i, total=len(jobs), speechMs=body["speechMs"], segments=len(segs), seconds=round(time.time() - j.t0, 1),
                      uploaded=not a.dry_run, **bundle_info(b))
             if (not a.no_auto_remove and b.source in T.SOURCES and T.is_silent(segs, body["transcript"])
-                    and not T.protected({(b.source, it.path.name) for it in b.items}, T.kept(ROOT), load_favorites(call))   # 되살린 것·즐겨찾기(그때 읽음)는 그대로
+                    and not T.protected({(b.source, it.path.name) for it in b.items}, T.kept(ROOT), load_collected(call))   # 되살린 것·모음에 든 것(그때 읽음)은 그대로
                     and (a.dry_run or all_silent(call, body["device"], body["file"]))):   # 다른 파이프라인 결과에 말이 있으면 그대로
                 if a.dry_run:
                     print(f"    말소리 없음 → 휴지통 후보(dry-run이라 옮기지 않음)")
