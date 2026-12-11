@@ -52,6 +52,7 @@ class AudioSource(private val context: Context) : EventSource {
         const val PREROLL_FRAMES = 20          // 1초
         const val MAX_FRAMES = 20 * 60 * 30    // 30분이면 나눈다
         const val CODEC = "aac-lc 32kbps 16kHz mono"
+        @Volatile var stateText: String = "대기"
         fun dir(context: Context) = File(context.getExternalFilesDir(null), "recordings")
 
         /** AudioDeviceInfo.TYPE_* 상수 이름(읽기 쉽게 같이 남긴다. 모르는 값은 TYPE_숫자). */
@@ -91,19 +92,38 @@ class AudioSource(private val context: Context) : EventSource {
     override fun start(emit: (JSONObject) -> Unit) {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) throw IllegalStateException("마이크 권한이 없습니다")
         stop = false
-        thread = Thread({ runCatching { loop(emit) }.onFailure { android.util.Log.w("SecondBrain", "audio 소스 멈춤: $it") } }, "audio-source").apply { isDaemon = true; start() }
+        thread = Thread({
+            while (!stop) {
+                try {
+                    stateText = "녹음 감시 중"
+                    loop(emit)
+                } catch (e: Throwable) {
+                    if (stop) break
+                    stateText = "오류 후 재시도 중 (${e.message ?: e.javaClass.simpleName})"
+                    android.util.Log.w("SecondBrain", "audio 소스 예외, 5초 뒤 재시작: $e")
+                    try { Thread.sleep(5_000L) } catch (_: InterruptedException) { break }
+                }
+            }
+            stateText = "꺼짐"
+        }, "audio-source").apply { isDaemon = true; start() }
     }
 
-    override fun close() { stop = true; thread?.join(3000); thread = null }
+    override fun close() { stop = true; thread?.interrupt(); thread?.join(3000); thread = null; stateText = "꺼짐" }
 
     @SuppressLint("MissingPermission")
     private fun loop(emit: (JSONObject) -> Unit) {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(min, FRAME * 2 * 8))
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            throw IllegalStateException("AudioRecord 초기화 실패(통화 중이거나 마이크 점유됨)")
+        }
         val preroll = ArrayDeque<ShortArray>()
         var floor = -60.0
         var loud = 0; var quiet = 0
         var seg: Segment? = null
+        var errReads = 0
+        var zeroFrames = 0
         rec.startRecording()
         route = rec.routedDevice?.let { Route(it) }
         // 경로가 바뀌면(블루투스 연결·유선 헤드셋 등) 알림이 온다. 못 읽는 순간(null)은 값을 덮지 않는다(마지막으로 읽은 장치를 유지)
@@ -113,9 +133,29 @@ class AudioSource(private val context: Context) : EventSource {
             while (!stop) {
                 val buf = ShortArray(FRAME)
                 var n = 0
-                while (n < FRAME && !stop) { val r = rec.read(buf, n, FRAME - n); if (r <= 0) break; n += r }
+                var readErr = false
+                while (n < FRAME && !stop) {
+                    val r = rec.read(buf, n, FRAME - n)
+                    if (r < 0) { readErr = true; break }
+                    if (r == 0) { Thread.sleep(20); break }
+                    n += r
+                }
+                if (readErr) {
+                    if (++errReads >= 5) throw IllegalStateException("AudioRecord 읽기 오류 반복")
+                    Thread.sleep(200)
+                    continue
+                }
                 if (n < FRAME) continue
+                errReads = 0
                 val db = dbfs(buf)
+                if (db <= -119.5) {
+                    if (++zeroFrames == 600) { // 30초 연속 완전 무음(부팅 직후 Android 14+ 마이크 제한 의심)
+                        stateText = "무음 지속 — 앱을 열면 마이크가 재개됩니다"
+                    }
+                } else {
+                    if (zeroFrames >= 600) stateText = "녹음 감시 중"
+                    zeroFrames = 0
+                }
                 // 소음 바닥: 조용해지면 빨리 따라 내려가고, 시끄러운 동안은 아주 천천히 올라간다(말소리가 바닥을 끌어올리지 않게)
                 floor = if (db < floor) floor + (db - floor) * 0.1 else floor + (db - floor) * 0.002
                 val s = seg

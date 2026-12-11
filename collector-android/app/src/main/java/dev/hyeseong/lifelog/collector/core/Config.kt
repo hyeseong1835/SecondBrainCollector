@@ -39,6 +39,8 @@ class Config(context: Context) {
     var recordingMinAgeMinutes: Int get() = prefs.getInt("recording_min_age_min", 2); set(v) = prefs.edit().putInt("recording_min_age_min", v.coerceIn(1, 60)).apply()
     /** 하트비트로 보고할 역할 목록(쉼표 구분). 기본 collector,mobile. */
     var nodeRoles: String get() = prefs.getString("node_roles", "collector,mobile") ?: "collector,mobile"; set(v) = prefs.edit().putString("node_roles", v).apply()
+    /** 통화 녹음(/sdcard/Recordings/Call) 서버 자동 업로드 여부. 통화 녹음은 폰에서 자동 삭제하지 않는다. */
+    var callRecordingUpload: Boolean get() = prefs.getBoolean("call_recording_upload", true); set(v) = prefs.edit().putBoolean("call_recording_upload", v).apply()
 
     val user get() = "lifelog_device_$device" + if (tenant.isEmpty()) "" else ".$tenant"
     val isComplete get() = device.isNotEmpty() && (if (usesApi) apiKey.isNotEmpty() else host.isNotEmpty() && password.isNotEmpty())

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.core.Config
 import dev.hyeseong.lifelog.collector.core.Db
@@ -25,12 +26,33 @@ import java.io.File
  * 수집기 앱 화면. 아래 탭 4개: 상태 / 플러그인 / 권한 / 연결. 플러그인을 누르면 설정·권한 편집 화면이 따로 열린다.
  * 비밀번호는 노트북 대시보드/CLI에서 reset_device_password로 받아 연결 탭에 붙여 넣는다. 화면은 상태를 보여 주고 버튼을 누르면 Db를 직접 부른다.
  */
+private val CollectorDarkScheme = darkColorScheme(
+    primary = Color(0xFF2EB89A), onPrimary = Color(0xFF0A1F1A),
+    primaryContainer = Color(0xFF17362F), onPrimaryContainer = Color(0xFF6EE0C5),
+    secondary = Color(0xFF6EE0C5), onSecondary = Color(0xFF0A1F1A),
+    secondaryContainer = Color(0xFF25252C), onSecondaryContainer = Color(0xFFEAECEF),
+    background = Color(0xFF131316), onBackground = Color(0xFFEAECEF),
+    surface = Color(0xFF17171B), onSurface = Color(0xFFEAECEF),
+    surfaceVariant = Color(0xFF1D1D22), onSurfaceVariant = Color(0xFF9A9FA8),
+    surfaceContainerLow = Color(0xFF17171B), surfaceContainer = Color(0xFF1D1D22), surfaceContainerHigh = Color(0xFF25252C),
+    outline = Color(0xFF2C2C34), outlineVariant = Color(0xFF26262E),
+    error = Color(0xFFE5645A),
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installBundledPlugins()
         importProvision()
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { App(this) } }
+        // 부팅 직후 Android 14+ 마이크 제한 상태로 떠 있으면 앱을 열 때 포그라운드에서 즉시 재시작해 마이크 녹음을 복구한다.
+        if (CollectorService.running && CollectorService.micDegraded) {
+            CollectorService.log(this, "포그라운드 진입 → 마이크 제한 복구를 위해 서비스 재시작")
+            stopService(Intent(this, CollectorService::class.java))
+            window.decorView.postDelayed({
+                if (Config(this).autostart) startForegroundService(Intent(this, CollectorService::class.java))
+            }, 800L)
+        }
+        setContent { MaterialTheme(colorScheme = CollectorDarkScheme) { App(this) } }
     }
 
     /**

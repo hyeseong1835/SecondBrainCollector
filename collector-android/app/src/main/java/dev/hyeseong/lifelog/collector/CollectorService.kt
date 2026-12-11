@@ -3,6 +3,7 @@ package dev.hyeseong.lifelog.collector
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -32,6 +33,7 @@ class CollectorService : Service() {
         const val CHANNEL = "lifelog"
         @Volatile var running = false; private set
         @Volatile var status = "꺼짐"; private set
+        @Volatile var micDegraded = false; private set
         fun log(ctx: android.content.Context, msg: String) {
             val line = "${java.time.LocalDateTime.now().withNano(0)} $msg\n"
             android.util.Log.i("LifeLog", msg)
@@ -67,11 +69,13 @@ class CollectorService : Service() {
         if (granted(android.Manifest.permission.RECORD_AUDIO)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE   // 녹음(audio 소스)
         if (granted(android.Manifest.permission.BLUETOOTH_CONNECT)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE   // 노트북 BLE 링크(laptop_link)
         if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        micDegraded = false
         try { startForeground(1, notification("시작 중"), type) }
         catch (e: Exception) {
-            // 백그라운드(부팅)에서 location/health 종류가 거부되면 specialUse로 한 번 더
-            log(this, "포그라운드 종류 $type 거부, specialUse로 재시도: ${e.message}")
-            startForeground(1, notification("시작 중"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            // 백그라운드(부팅)에서 location/health/microphone 종류가 거부되면 specialUse로 한 번 더
+            micDegraded = granted(android.Manifest.permission.RECORD_AUDIO)
+            log(this, "포그라운드 종류 $type 거부, specialUse로 재시도(micDegraded=$micDegraded): ${e.message}")
+            startForeground(1, notification(if (micDegraded) "부팅 후 마이크 제한 — 탭해서 재개" else "시작 중"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }
         running = true
         scope.launch { try { boot() } catch (e: Exception) { log(this@CollectorService, "시작 실패: $e"); status = "시작 실패: ${e.message}"; stopSelf() } }
@@ -175,7 +179,7 @@ class CollectorService : Service() {
                 } catch (_: Exception) {}
             }
         }
-        status = "수집 중 · 플러그인 ${plugins.size}개"
+        status = if (micDegraded) "수집 중 · 마이크 대기(앱 열면 재개)" else "수집 중 · 플러그인 ${plugins.size}개"
         getSystemService(NotificationManager::class.java).notify(1, notification(status))
     }
 
@@ -210,7 +214,15 @@ class CollectorService : Service() {
     private fun notification(text: String): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL, "SecondBrain Collector", NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(this, CHANNEL).setContentTitle("SecondBrain Collector").setContentText(text).setSmallIcon(android.R.drawable.ic_menu_recent_history).setOngoing(true).build()
+        val tapIntent = Intent(this, dev.hyeseong.lifelog.collector.ui.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(this, 0, tapIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle("SecondBrain Collector")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .build()
     }
 
     // ---- JS → 호스트. 디스패처 스레드에서 불린다 ----

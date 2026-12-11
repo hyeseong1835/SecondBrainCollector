@@ -1,11 +1,14 @@
 package dev.hyeseong.lifelog.collector.core
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.os.StatFs
 import dev.hyeseong.lifelog.collector.sources.AudioSource
 import kotlinx.coroutines.CancellationException
@@ -17,6 +20,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * 1) 경량 하트비트(배터리 보호): 15분마다 CPU 측정 없이 배터리·RAM·저장공간만 POST /api/nodes/heartbeat로 보고.
@@ -86,45 +92,88 @@ class NodeSync(
 
     private fun syncRecordings() {
         val dir = AudioSource.dir(context)
-        if (!dir.isDirectory) return
         val now = System.currentTimeMillis()
         val minAgeMs = cfg.recordingMinAgeMinutes.coerceAtLeast(1) * 60_000L // 설정된 최소 경과 시간(기본 2분) 이상 수정되지 않은 녹음만 대상
         val state = loadState()
         var changed = false
 
-        val files = dir.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
-            .filter { now - it.lastModified() >= minAgeMs }
-            .sortedByDescending { it.lastModified() }
-            .toList()
+        if (dir.isDirectory) {
+            val files = dir.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
+                .filter { now - it.lastModified() >= minAgeMs }
+                .sortedByDescending { it.lastModified() }
+                .toList()
 
-        for (f in files) {
-            val rel = f.relativeTo(dir).path.replace('\\', '/')
-            val entry = state.optJSONObject(rel)
-            if (entry == null) {
-                val sha = sha256(f)
-                val ok = uploadAndVerify(f, rel, sha)
-                if (ok) {
-                    state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()))
-                    changed = true
-                    log("녹음 업로드·검증 완료: $rel (${f.length()}B)")
-                }
-            } else {
-                val hours = cfg.recordingDeleteHours
-                val verifiedAt = entry.optLong("verifiedAt", 0L)
-                if (hours >= 0 && verifiedAt > 0L && (now - verifiedAt) >= hours * 3_600_000L) {
-                    val sha = entry.optString("sha256")
-                    if (sha.length == 64 && headExists(sha)) {
-                        if (f.delete()) {
-                            state.remove(rel)
-                            changed = true
-                            log("검증 완료 녹음 정리(${hours}시간 경과): $rel")
+            for (f in files) {
+                val rel = f.relativeTo(dir).path.replace('\\', '/')
+                val entry = state.optJSONObject(rel)
+                if (entry == null) {
+                    val sha = sha256(f)
+                    val ok = uploadAndVerify(f, rel, sha)
+                    if (ok) {
+                        state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()))
+                        changed = true
+                        log("녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                    }
+                } else {
+                    val hours = cfg.recordingDeleteHours
+                    val verifiedAt = entry.optLong("verifiedAt", 0L)
+                    if (hours >= 0 && verifiedAt > 0L && (now - verifiedAt) >= hours * 3_600_000L) {
+                        val sha = entry.optString("sha256")
+                        if (sha.length == 64 && headExists(sha)) {
+                            if (f.delete()) {
+                                state.remove(rel)
+                                changed = true
+                                log("검증 완료 녹음 정리(${hours}시간 경과): $rel")
+                            }
                         }
                     }
                 }
             }
         }
+
+        // 통화 녹음(/sdcard/Recordings/Call, /sdcard/Call): 서버 업로드만 수행하고 폰 원본은 절대 자동 삭제하지 않는다.
+        if (cfg.callRecordingUpload && hasAudioReadPermission()) {
+            val callDirs = listOf(
+                File(Environment.getExternalStorageDirectory(), "Recordings/Call"),
+                File(Environment.getExternalStorageDirectory(), "Call"),
+            ).filter { it.isDirectory }
+            val exts = setOf("m4a", "mp3", "wav", "amr", "3gp", "ogg")
+            val callFiles = callDirs.flatMap { d ->
+                d.listFiles().orEmpty().filter { it.isFile && it.extension.lowercase() in exts }
+            }.filter { now - it.lastModified() >= minAgeMs }
+                .sortedByDescending { it.lastModified() }
+
+            for (f in callFiles) {
+                val rel = callRelPath(f)
+                if (state.optJSONObject(rel) != null) continue
+                val sha = sha256(f)
+                val ok = uploadAndVerify(f, rel, sha)
+                if (ok) {
+                    state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()).put("keepLocal", true))
+                    changed = true
+                    log("통화 녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                }
+            }
+        }
+
         if (changed) saveState(state)
+    }
+
+    private fun hasAudioReadPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+        return context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun callRelPath(file: File): String {
+        val m = Regex("""_(\d{2})(\d{2})(\d{2})_\d{6}""").find(file.name)
+        val day = if (m != null) {
+            "20${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}"
+        } else {
+            DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(file.lastModified()))
+        }
+        return "call/$day/${file.name}"
     }
 
     private fun uploadAndVerify(file: File, rel: String, sha: String): Boolean {

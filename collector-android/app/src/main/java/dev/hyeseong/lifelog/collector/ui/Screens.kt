@@ -66,6 +66,7 @@ fun StatusScreen(model: AppModel) {
         Text("SecondBrain Collector", style = MaterialTheme.typography.titleLarge)
         Section("수집") {
             KeyValue("상태", if (model.running) "실행 중 · ${model.status}" else "꺼짐")
+            KeyValue("상시 녹음", dev.hyeseong.lifelog.collector.sources.AudioSource.stateText)
             KeyValue("큐 대기", if (model.queue < 0) "-" else "${model.queue}건")
             KeyValue("기기", model.cfg.device.ifEmpty { "(미설정)" })
             KeyValue("DB", if (model.cfg.host.isEmpty()) "(미설정)" else "${model.cfg.host}:${model.cfg.port}")
@@ -249,6 +250,10 @@ fun PermissionsScreen(model: AppModel) {
         Perm("위치 항상 허용", "화면이 꺼져도 위치·와이파이 이름 기록", has(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) { perms.launch(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) },
         Perm("근처 기기", "phone-bluetooth (블루투스 연결 기기) · phone-laptop-link (노트북 링크)", has(android.Manifest.permission.BLUETOOTH_CONNECT) && has(android.Manifest.permission.BLUETOOTH_SCAN)) { perms.launch(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN)) },
         Perm("마이크", "phone-audio (소리 있는 구간 녹음)", has(android.Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO)) },
+        Perm("오디오 파일 읽기", "통화 녹음(/sdcard/Recordings/Call) 서버 자동 업로드", has(if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE)) {
+            val p = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+            perms.launch(arrayOf(p))
+        },
         Perm("신체 활동", "포그라운드 health 종류", has(android.Manifest.permission.ACTIVITY_RECOGNITION)) { perms.launch(arrayOf(android.Manifest.permission.ACTIVITY_RECOGNITION)) },
         Perm("사용 정보 접근", "phone-app (앱 사용 구간)", usageOk) { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
         Perm("알림 접근", "phone-media (재생 중인 미디어) · phone-notification (알림)", listenerOk) { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
@@ -301,6 +306,7 @@ fun ConnectionScreen(model: AppModel) {
     var syncMin by remember { mutableStateOf(cfg.nodeSyncIntervalMinutes.toString()) }
     var deleteHours by remember { mutableStateOf(cfg.recordingDeleteHours.toString()) }
     var nodeRoles by remember { mutableStateOf(cfg.nodeRoles) }
+    var callUpload by remember { mutableStateOf(cfg.callRecordingUpload) }
     var nodeMsg by remember { mutableStateOf("") }
     Screen {
         Text("연결", style = MaterialTheme.typography.titleLarge)
@@ -323,11 +329,19 @@ fun ConnectionScreen(model: AppModel) {
                 OutlinedTextField(deleteHours, { deleteHours = it }, label = { Text("녹음 삭제 유예 (시간)") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
             OutlinedTextField(nodeRoles, { nodeRoles = it }, label = { Text("노드 역할 (쉼표 구분)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Text("삭제 유예: 기본 48시간 · 0 = 업로드 검증 직후 즉시 삭제 · -1 = 폰 파일 유지", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("통화 녹음 자동 업로드")
+                    Text("/sdcard/Recordings/Call → 서버(원본은 폰에 유지)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = callUpload, onCheckedChange = { callUpload = it })
+            }
+            Text("삭제 유예: 기본 48시간 · 0 = 업로드 검증 직후 즉시 삭제 · -1 = 폰 파일 유지 (상시 녹음만 대상)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = {
                 cfg.nodeSyncIntervalMinutes = syncMin.trim().toIntOrNull() ?: 15
                 cfg.recordingDeleteHours = deleteHours.trim().toIntOrNull() ?: 48
                 cfg.nodeRoles = nodeRoles.trim().ifEmpty { "collector,mobile" }
+                cfg.callRecordingUpload = callUpload
                 syncMin = cfg.nodeSyncIntervalMinutes.toString()
                 deleteHours = cfg.recordingDeleteHours.toString()
                 nodeRoles = cfg.nodeRoles
