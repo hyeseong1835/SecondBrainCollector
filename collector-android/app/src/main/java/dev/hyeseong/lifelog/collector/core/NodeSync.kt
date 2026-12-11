@@ -1,0 +1,227 @@
+package dev.hyeseong.lifelog.collector.core
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.StatFs
+import dev.hyeseong.lifelog.collector.sources.AudioSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+/**
+ * 1) 경량 하트비트(배터리 보호): 15분마다 CPU 측정 없이 배터리·RAM·저장공간만 POST /api/nodes/heartbeat로 보고.
+ * 2) 녹음 blobs 업로드 + 이중 무결성 검증(PUT sha256 + HEAD 200) 후 유예 시간(기본 48시간) 경과 시 폰 녹음 파일 자동 삭제.
+ */
+class NodeSync(
+    private val context: Context,
+    private val cfg: Config,
+    private val log: (String) -> Unit,
+) {
+    private val stateFile = File(context.filesDir, "blob_uploads.json")
+
+    suspend fun run() {
+        if (!cfg.usesApi) return
+        delay(10_000L) // 부팅 직후 부하 피하기
+        while (true) {
+            try {
+                sendLightweightHeartbeat()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { log("하트비트 건너뜀: ${e.message}") }
+
+            try {
+                syncRecordings()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { log("녹음 업로드 오류: ${e.message}") }
+
+            val intervalMs = cfg.nodeSyncIntervalMinutes.coerceAtLeast(1) * 60_000L
+            delay(intervalMs) // 설정된 주기(기본 15분, 배터리 절약)
+        }
+    }
+
+    private fun sendLightweightHeartbeat() {
+        val base = cfg.apiUrl.trimEnd('/')
+        val (batPct, charging) = readBattery()
+        val memPct = readMemPct()
+        val diskPct = readDiskPct()
+
+        val body = JSONObject().apply {
+            put("id", cfg.device.ifBlank { "phone" })
+            put("name", Build.MODEL ?: "Android")
+            put("platform", "android")
+            val roles = cfg.nodeRoles.split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("collector", "mobile") }
+            put("roles", JSONArray(roles))
+            put("os", "Android ${Build.VERSION.RELEASE}")
+            if (memPct != null) put("memPct", memPct)
+            if (diskPct != null) put("diskPct", diskPct)
+            if (batPct != null) put("batteryPct", batPct)
+            if (charging != null) put("charging", charging)
+        }
+
+        val conn = (URL("$base/api/nodes/heartbeat").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) log("하트비트 응답 $code")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun syncRecordings() {
+        val dir = AudioSource.dir(context)
+        if (!dir.isDirectory) return
+        val now = System.currentTimeMillis()
+        val minAgeMs = cfg.recordingMinAgeMinutes.coerceAtLeast(1) * 60_000L // 설정된 최소 경과 시간(기본 2분) 이상 수정되지 않은 녹음만 대상
+        val state = loadState()
+        var changed = false
+
+        val files = dir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
+            .filter { now - it.lastModified() >= minAgeMs }
+            .sortedByDescending { it.lastModified() }
+            .toList()
+
+        for (f in files) {
+            val rel = f.relativeTo(dir).path.replace('\\', '/')
+            val entry = state.optJSONObject(rel)
+            if (entry == null) {
+                val sha = sha256(f)
+                val ok = uploadAndVerify(f, rel, sha)
+                if (ok) {
+                    state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()))
+                    changed = true
+                    log("녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                }
+            } else {
+                val hours = cfg.recordingDeleteHours
+                val verifiedAt = entry.optLong("verifiedAt", 0L)
+                if (hours >= 0 && verifiedAt > 0L && (now - verifiedAt) >= hours * 3_600_000L) {
+                    val sha = entry.optString("sha256")
+                    if (sha.length == 64 && headExists(sha)) {
+                        if (f.delete()) {
+                            state.remove(rel)
+                            changed = true
+                            log("검증 완료 녹음 정리(${hours}시간 경과): $rel")
+                        }
+                    }
+                }
+            }
+        }
+        if (changed) saveState(state)
+    }
+
+    private fun uploadAndVerify(file: File, rel: String, sha: String): Boolean {
+        val base = cfg.apiUrl.trimEnd('/')
+        val qs = "kind=recording" +
+            "&sha256=${enc(sha)}" +
+            "&device=${enc(cfg.device.ifBlank { "phone" })}" +
+            "&file=${enc(rel)}" +
+            "&name=${enc(file.name)}"
+        val conn = (URL("$base/api/blobs?$qs").openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            connectTimeout = 15_000
+            readTimeout = 120_000
+            doOutput = true
+            setFixedLengthStreamingMode(file.length())
+            setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+            setRequestProperty("Content-Type", "audio/mp4")
+        }
+        try {
+            file.inputStream().use { inp ->
+                conn.outputStream.use { out -> inp.copyTo(out, 65536) }
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                log("녹음 업로드 실패($code): $rel")
+                return false
+            }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val j = JSONObject(text)
+            if (j.optString("sha256") != sha || j.optLong("bytes", -1L) != file.length()) {
+                log("녹음 응답 불일치: $rel")
+                return false
+            }
+        } finally {
+            conn.disconnect()
+        }
+        return headExists(sha)
+    }
+
+    private fun headExists(sha: String): Boolean {
+        val base = cfg.apiUrl.trimEnd('/')
+        val conn = (URL("$base/api/blobs/$sha").openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+        }
+        return try {
+            conn.responseCode == 200
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun readBattery(): Pair<Double?, Boolean?> {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null to null
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val pct = if (level >= 0 && scale > 0) (100.0 * level / scale) else null
+        val chg = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        return pct to chg
+    }
+
+    private fun readMemPct(): Double? {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return if (mi.totalMem > 0) 100.0 * (mi.totalMem - mi.availMem) / mi.totalMem else null
+    }
+
+    private fun readDiskPct(): Double? {
+        val st = StatFs(context.filesDir.absolutePath)
+        val total = st.totalBytes
+        return if (total > 0) 100.0 * (total - st.availableBytes) / total else null
+    }
+
+    private fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65536)
+        file.inputStream().use { inp ->
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun loadState(): JSONObject = try {
+        if (stateFile.exists()) JSONObject(stateFile.readText(Charsets.UTF_8)) else JSONObject()
+    } catch (_: Exception) { JSONObject() }
+
+    private fun saveState(j: JSONObject) {
+        try { stateFile.writeText(j.toString(), Charsets.UTF_8) } catch (_: Exception) {}
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+}

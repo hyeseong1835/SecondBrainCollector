@@ -52,6 +52,7 @@ class CollectorService : Service() {
     private val eventSources = HashMap<String, EventSource>()
     private val readSources = HashMap<String, ReadSource>()
     private var uploadJob: Job? = null
+    private var nodeSyncJob: Job? = null
     private val tickers = ArrayList<Runnable>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -101,6 +102,7 @@ class CollectorService : Service() {
             loadAndStart()
             // 업로더는 플러그인 등록으로 테이블 메타가 채워진 뒤에 돌린다(큐에 남은 행의 메타를 못 찾는 일이 없게)
             uploadJob = scope.launch { Uploader(queue, db, { tables[it] }) { log(this@CollectorService, it) }.run() }
+            nodeSyncJob = scope.launch { NodeSync(this@CollectorService, cfg) { log(this@CollectorService, it) }.run() }
         }
     }
 

@@ -1236,6 +1236,10 @@ def run_jobs(a, call, jobs, n_done, n_progress):
             call("POST", "/api/transcription/pipelines", CHOSEN.ref())
         except Exception as e:
             sys.exit(f"전사 파이프라인을 서버 목록에 등록하지 못했습니다({CHOSEN.pipe.key} 설정 {CHOSEN.settings_version}): {str(e)[-200:]}")
+        try:   # 수동 전사 우선 잠금(0162): 자동 전사 Worker를 즉시 막고 양보시킨다(구서버면 조용히 건너뜀)
+            call("POST", "/api/worker/manual-lock/transcribe", {"holder": os.environ.get("COMPUTERNAME", "laptop"), "reason": "수동 전사", "minutes": 60})
+        except Exception:
+            pass
 
     llm = Llm() if a.stage == "all" else None
     spk = {"save": not a.dry_run}   # 화자 분리기·'나'·목소리 저장소(처음 쓸 때 읽음)
@@ -1283,6 +1287,9 @@ def run_jobs(a, call, jobs, n_done, n_progress):
     finally:
         flow.close()   # 중단·오류로 나가도 바로 갈래를 멈추고 파이프라인·임시 폴더를 정리(예외의 traceback이 제너레이터를 붙잡아 두지 않게)
         if llm: llm.close()
+        if not a.dry_run:
+            try: call("DELETE", "/api/worker/manual-lock/transcribe")
+            except Exception: pass
 
 
 def flow_key() -> str:

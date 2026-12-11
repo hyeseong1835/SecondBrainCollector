@@ -31,6 +31,14 @@ class Config(context: Context) {
     var apiUrl: String get() = prefs.getString("api_url", "") ?: ""; set(v) = prefs.edit().putString("api_url", v).apply()
     var apiKey: String get() = prefs.getString("api_key", "") ?: ""; set(v) = prefs.edit().putString("api_key", v).apply()
     val usesApi get() = apiUrl.isNotBlank()
+    /** 서버 blobs 업로드·검증 완료 뒤 폰 녹음 파일을 자동 삭제하기까지 유예 시간(시간). 기본 48, 0=즉시 삭제, -1=삭제 안 함. */
+    var recordingDeleteHours: Int get() = prefs.getInt("recording_delete_hours", 48); set(v) = prefs.edit().putInt("recording_delete_hours", v).apply()
+    /** 경량 하트비트·녹음 업로드 동기화 주기(분). 기본 15분. */
+    var nodeSyncIntervalMinutes: Int get() = prefs.getInt("node_sync_interval_min", 15); set(v) = prefs.edit().putInt("node_sync_interval_min", v.coerceIn(1, 240)).apply()
+    /** 녹음 완료 판정 최소 경과 시간(분). 기본 2분. */
+    var recordingMinAgeMinutes: Int get() = prefs.getInt("recording_min_age_min", 2); set(v) = prefs.edit().putInt("recording_min_age_min", v.coerceIn(1, 60)).apply()
+    /** 하트비트로 보고할 역할 목록(쉼표 구분). 기본 collector,mobile. */
+    var nodeRoles: String get() = prefs.getString("node_roles", "collector,mobile") ?: "collector,mobile"; set(v) = prefs.edit().putString("node_roles", v).apply()
 
     val user get() = "lifelog_device_$device" + if (tenant.isEmpty()) "" else ".$tenant"
     val isComplete get() = device.isNotEmpty() && (if (usesApi) apiKey.isNotEmpty() else host.isNotEmpty() && password.isNotEmpty())

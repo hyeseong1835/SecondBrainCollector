@@ -298,6 +298,10 @@ fun ConnectionScreen(model: AppModel) {
     var password by remember { mutableStateOf(extra("password", "")) }
     var apiUrl by remember { mutableStateOf(extra("api_url", cfg.apiUrl)) }
     var apiKey by remember { mutableStateOf(extra("api_key", "")) }
+    var syncMin by remember { mutableStateOf(cfg.nodeSyncIntervalMinutes.toString()) }
+    var deleteHours by remember { mutableStateOf(cfg.recordingDeleteHours.toString()) }
+    var nodeRoles by remember { mutableStateOf(cfg.nodeRoles) }
+    var nodeMsg by remember { mutableStateOf("") }
     Screen {
         Text("연결", style = MaterialTheme.typography.titleLarge)
         Section("SecondBrain API (권장)") {
@@ -312,6 +316,25 @@ fun ConnectionScreen(model: AppModel) {
                 scope.launch { model.run("연결 확인") { model.testConnection() } }
             }, enabled = !model.busy) { Text("저장하고 연결 확인") }
             Text(if (cfg.usesApi) "지금: API 모드" else "지금: DB 직접 연결", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Section("노드 보고 · 녹음 정리") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(syncMin, { syncMin = it }, label = { Text("동기화 주기 (분)") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(deleteHours, { deleteHours = it }, label = { Text("녹음 삭제 유예 (시간)") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            }
+            OutlinedTextField(nodeRoles, { nodeRoles = it }, label = { Text("노드 역할 (쉼표 구분)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("삭제 유예: 기본 48시간 · 0 = 업로드 검증 직후 즉시 삭제 · -1 = 폰 파일 유지", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = {
+                cfg.nodeSyncIntervalMinutes = syncMin.trim().toIntOrNull() ?: 15
+                cfg.recordingDeleteHours = deleteHours.trim().toIntOrNull() ?: 48
+                cfg.nodeRoles = nodeRoles.trim().ifEmpty { "collector,mobile" }
+                syncMin = cfg.nodeSyncIntervalMinutes.toString()
+                deleteHours = cfg.recordingDeleteHours.toString()
+                nodeRoles = cfg.nodeRoles
+                nodeMsg = "저장했습니다. 수집 중이면 서비스를 재시작해 반영합니다."
+                scope.launch { model.restartIfRunning() }
+            }, enabled = !model.busy) { Text("노드·녹음 설정 저장") }
+            if (nodeMsg.isNotEmpty()) Text(nodeMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
         Section("DB 직접 연결 (옛 방식)") {
             OutlinedTextField(host, { host = it }, label = { Text("호스트") }, singleLine = true, modifier = Modifier.fillMaxWidth())
