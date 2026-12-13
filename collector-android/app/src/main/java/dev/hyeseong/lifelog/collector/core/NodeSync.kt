@@ -56,7 +56,7 @@ class NodeSync(
 
     private fun sendLightweightHeartbeat() {
         val base = cfg.apiUrl.trimEnd('/')
-        val (batPct, charging) = readBattery()
+        val (batPct, charging, tempC) = readBattery()
         val memPct = readMemPct()
         val diskPct = readDiskPct()
 
@@ -71,6 +71,7 @@ class NodeSync(
             if (diskPct != null) put("diskPct", diskPct)
             if (batPct != null) put("batteryPct", batPct)
             if (charging != null) put("charging", charging)
+            if (tempC != null) put("tempC", tempC)
         }
 
         val conn = (URL("$base/api/nodes/heartbeat").openConnection() as HttpURLConnection).apply {
@@ -228,14 +229,16 @@ class NodeSync(
         }
     }
 
-    private fun readBattery(): Pair<Double?, Boolean?> {
-        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null to null
+    private fun readBattery(): Triple<Double?, Boolean?, Double?> {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return Triple(null, null, null)
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val tempRaw = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
         val pct = if (level >= 0 && scale > 0) (100.0 * level / scale) else null
         val chg = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        return pct to chg
+        val tempC = if (tempRaw in -400..1500) tempRaw / 10.0 else null
+        return Triple(pct, chg, tempC)
     }
 
     private fun readMemPct(): Double? {
