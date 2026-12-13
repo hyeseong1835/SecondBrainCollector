@@ -279,6 +279,33 @@ static class DiscordCli
             });
         });
 
+        // 봇이 볼 수 있는 서버·음성 채널 목록을 서버에 주기 동기화(기기별 설정 UI 선택기용)
+        var nodeId = (Environment.GetEnvironmentVariable("SB_NODE_ID") ?? "").Trim();
+        _ = Task.Run(async () =>
+        {
+            if (http is null || nodeId.Length == 0) return;
+            string? lastSent = null;
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    if (File.Exists(DiscordBotSource.CatalogPath))
+                    {
+                        var raw = await File.ReadAllTextAsync(DiscordBotSource.CatalogPath, stop.Token);
+                        if (!string.IsNullOrWhiteSpace(raw) && raw != lastSent)
+                        {
+                            using var content = new System.Net.Http.StringContent(raw, Encoding.UTF8, "application/json");
+                            using var resp = await http.PutAsync($"/api/nodes/{Uri.EscapeDataString(nodeId)}/discord-catalog", content, stop.Token);
+                            if (resp.IsSuccessStatusCode) lastSent = raw;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { break; }
+                catch { }
+                try { await Task.Delay(TimeSpan.FromSeconds(15), stop.Token); } catch (OperationCanceledException) { break; }
+            }
+        });
+
         try { await Task.Delay(Timeout.Infinite, stop.Token); } catch (OperationCanceledException) { }
         Console.WriteLine("[discord-bot-worker] 종료");
         return 0;
