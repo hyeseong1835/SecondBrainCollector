@@ -56,10 +56,16 @@ public sealed record DiscordSettings(string OutputDevice, bool BotEnabled, strin
     /// <summary>트레이가 봇을 켜고 끌 때 DB에도 쓴다(호스트가 넣는다). (플러그인, 키, 값)</summary>
     public static Func<string, string, JsonNode?, Task>? Persist { get; set; }
 
-    public bool HasBotCredentials => SecretStore.Has(BotPlugin, TokenKey) && ulong.TryParse(TargetUser, out _);
+    public bool HasBotCredentials => (Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN") is { Length: > 0 } || SecretStore.Has(BotPlugin, TokenKey)) && ulong.TryParse(TargetUser, out _);
 
     public (string token, ulong targetUserId) GetBotCredentials()
-        => (SecretStore.Get(BotPlugin, TokenKey) ?? throw new InvalidOperationException("봇 토큰을 풀 수 없습니다(다른 Windows 사용자가 저장?)"), ulong.Parse(TargetUser));
+    {
+        var envTok = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN");
+        var tok = !string.IsNullOrWhiteSpace(envTok)
+            ? envTok.Trim()
+            : SecretStore.Get(BotPlugin, TokenKey) ?? throw new InvalidOperationException("봇 토큰을 풀 수 없습니다(다른 Windows 사용자가 저장?)");
+        return (tok, ulong.Parse(TargetUser));
+    }
 
     /// <summary>호스트: 두 플러그인의 설치 설정을 넣는다(없으면 기본값).</summary>
     public static void Apply(JsonElement? output, JsonElement? bot)

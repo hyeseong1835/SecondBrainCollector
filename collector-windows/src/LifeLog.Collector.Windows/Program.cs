@@ -91,6 +91,7 @@ static class Cli
                 case "discord-token": return await DiscordCli.Token();
                 case "discord-simulate": return DiscordCli.Simulate(args[1]);
                 case "discord-bot": return await DiscordCli.Bot(args.Length > 1 ? args[1] : "");
+                case "discord-bot-worker": return await DiscordCli.BotWorker(args[1..]);
                 case "mic-devices": return await DiscordCli.MicDevices(args.Contains("--json"));
                 case "mic-device": return await DiscordCli.SetMicDevice(string.Join(' ', args[1..]));
                 case "discord-call": return DiscordCli.CallStatus(args[1..]);

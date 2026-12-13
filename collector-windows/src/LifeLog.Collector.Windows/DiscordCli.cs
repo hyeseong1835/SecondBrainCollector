@@ -209,6 +209,81 @@ static class DiscordCli
         return v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText();
     }
 
+    /// <summary>
+    /// 헤드리스 디스코드 봇 녹음 워커(어느 기기에서나 sb-node worker가 실행 가능).
+    /// 환경 변수 DISCORD_BOT_TOKEN, DISCORD_TARGET_USER_ID, DISCORD_AUTO_TARGETS(쉼표 구분), SB_API_URL, SB_API_KEY 사용.
+    /// 녹음 파일이 끝날 때마다 /api/blobs(kind=recording, device=discord-bot)로 자동 업로드해 서버 전사 큐에 올린다.
+    /// </summary>
+    public static async Task<int> BotWorker(string[] args)
+    {
+        var mode = "auto";
+        var mi = Array.IndexOf(args, "--mode");
+        if (mi >= 0 && mi + 1 < args.Length) mode = args[mi + 1].Trim().ToLowerInvariant();
+        if (mode is not ("on" or "auto")) mode = "auto";
+
+        var targetUser = (Environment.GetEnvironmentVariable("DISCORD_TARGET_USER_ID") ?? "").Trim();
+        var targetsRaw = Environment.GetEnvironmentVariable("DISCORD_AUTO_TARGETS") ?? "";
+        var targets = targetsRaw.Split([',', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var botJson = JsonSerializer.Serialize(new
+        {
+            enabled = true,
+            auto_only = mode == "auto",
+            target_user_id = targetUser,
+            auto_targets = targets,
+        });
+        DiscordSettings.Apply(null, JsonDocument.Parse(botJson).RootElement);
+
+        var apiUrl = (Environment.GetEnvironmentVariable("SB_API_URL") ?? "").Trim().TrimEnd('/');
+        var apiKey = (Environment.GetEnvironmentVariable("SB_API_KEY") ?? "").Trim();
+        using var http = apiUrl.Length > 0 && apiKey.Length > 0
+            ? new System.Net.Http.HttpClient { BaseAddress = new Uri(apiUrl), Timeout = TimeSpan.FromMinutes(10) }
+            : null;
+        if (http is not null)
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+
+        using var stop = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => stop.Cancel();
+
+        Console.WriteLine($"[discord-bot-worker] 시작 (mode={mode}, target={(targetUser.Length > 0 ? "set" : "missing")}, autoTargets={targets.Length}, upload={(http is not null ? apiUrl : "off")}, root={RecordingPaths.Root})");
+
+        using var src = new DiscordBotSource(msg => Console.WriteLine(msg));
+        src.Start(ev =>
+        {
+            var rel = ev.GetValueOrDefault("file")?.ToString();
+            var sha = ev.GetValueOrDefault("sha256")?.ToString();
+            if (http is null || string.IsNullOrWhiteSpace(rel)) return;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var abs = Path.Combine(RecordingPaths.Root, DiscordBotSource.Folder, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(abs)) return;
+                    var fileParam = $"{DiscordBotSource.Folder}/{rel.Replace('\\', '/')}";
+                    var q = $"/api/blobs?kind=recording&device=discord-bot&file={Uri.EscapeDataString(fileParam)}&name={Uri.EscapeDataString(Path.GetFileName(abs))}"
+                        + (string.IsNullOrWhiteSpace(sha) ? "" : $"&sha256={Uri.EscapeDataString(sha)}");
+                    await using var fs = File.OpenRead(abs);
+                    using var content = new System.Net.Http.StreamContent(fs);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/mp4");
+                    using var resp = await http.PutAsync(q, content);
+                    if (resp.IsSuccessStatusCode)
+                        Console.WriteLine($"[discord-bot-worker] 업로드 완료: {fileParam}");
+                    else
+                        Console.Error.WriteLine($"[discord-bot-worker] 업로드 실패({(int)resp.StatusCode}): {fileParam}");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[discord-bot-worker] 업로드 예외({rel}): {ex.Message}");
+                }
+            });
+        });
+
+        try { await Task.Delay(Timeout.Infinite, stop.Token); } catch (OperationCanceledException) { }
+        Console.WriteLine("[discord-bot-worker] 종료");
+        return 0;
+    }
+
     /// <summary>시험용: WAV를 상시 녹음의 구간 규칙에 흘려 어떤 파일이 생기는지 본다. 행은 내지 않는다.</summary>
     public static int Simulate(string wav)
     {
