@@ -31,9 +31,35 @@ import java.util.UUID
 class CollectorService : Service() {
     companion object {
         const val CHANNEL = "lifelog"
+        const val ACTION_WAKE_SYNC = "dev.hyeseong.secondbrain.collector.ACTION_WAKE_SYNC"
         @Volatile var running = false; private set
         @Volatile var status = "꺼짐"; private set
         @Volatile var micDegraded = false; private set
+        @Volatile var startedAtIso: String? = null; private set
+        @Volatile var activeSources: List<String> = emptyList(); private set
+        @Volatile var pluginsCount = 0; private set
+        @Volatile var lastError: String? = null; private set
+        @Volatile private var queueCountProvider: (() -> Long)? = null
+
+        fun snapshotMeta(ctx: android.content.Context): JSONObject {
+            val ver = try {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+            } catch (_: Exception) { "" }
+            val qCount = try { queueCountProvider?.invoke() ?: 0L } catch (_: Exception) { 0L }
+            val col = JSONObject().apply {
+                put("running", running)
+                put("status", status)
+                put("micDegraded", micDegraded)
+                put("appVersion", ver)
+                if (startedAtIso != null) put("startedAt", startedAtIso)
+                put("plugins", pluginsCount)
+                put("sources", JSONArray(activeSources))
+                put("queuePending", qCount)
+                if (!lastError.isNullOrBlank()) put("lastError", lastError)
+            }
+            return JSONObject().put("collector", col)
+        }
+
         fun log(ctx: android.content.Context, msg: String) {
             val line = "${java.time.LocalDateTime.now().withNano(0)} $msg\n"
             android.util.Log.i("LifeLog", msg)
@@ -55,11 +81,17 @@ class CollectorService : Service() {
     private val readSources = HashMap<String, ReadSource>()
     private var uploadJob: Job? = null
     private var nodeSyncJob: Job? = null
+    private var nodeSync: NodeSync? = null
     private val tickers = ArrayList<Runnable>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_WAKE_SYNC && running) {
+            log(this, "원격 명령 동기화 즉시 실행")
+            nodeSync?.triggerNow()
+            return START_STICKY
+        }
         if (running) { log(this, "이미 실행 중, 시작 요청 무시"); return START_STICKY }
         // 포그라운드 종류는 실제로 허용된 런타임 권한에 맞춘다(없는 권한의 종류를 쓰면 SecurityException)
         fun granted(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -78,7 +110,9 @@ class CollectorService : Service() {
             startForeground(1, notification(if (micDegraded) "부팅 후 마이크 제한 — 탭해서 재개" else "시작 중"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }
         running = true
-        scope.launch { try { boot() } catch (e: Exception) { log(this@CollectorService, "시작 실패: $e"); status = "시작 실패: ${e.message}"; stopSelf() } }
+        startedAtIso = Instant.now().toString()
+        lastError = null
+        scope.launch { try { boot() } catch (e: Exception) { log(this@CollectorService, "시작 실패: $e"); lastError = e.message; status = "시작 실패: ${e.message}"; stopSelf() } }
         return START_STICKY
     }
 
@@ -96,6 +130,7 @@ class CollectorService : Service() {
         db.syncClock()
         db.touchLastSeen(cfg.device)
         queue = Queue(Config.queuePath(this))
+        queueCountProvider = { queue.count() }
         spans = SpanManager(queue, cfg.device)
         log(this, "DB 연결. 시계 보정 ${db.clockOffsetMs}ms, 큐 대기 ${queue.count()}건")
 
@@ -106,7 +141,44 @@ class CollectorService : Service() {
             loadAndStart()
             // 업로더는 플러그인 등록으로 테이블 메타가 채워진 뒤에 돌린다(큐에 남은 행의 메타를 못 찾는 일이 없게)
             uploadJob = scope.launch { Uploader(queue, db, { tables[it] }) { log(this@CollectorService, it) }.run() }
-            nodeSyncJob = scope.launch { NodeSync(this@CollectorService, cfg) { log(this@CollectorService, it) }.run() }
+            val sync = NodeSync(
+                context = this@CollectorService,
+                cfg = cfg,
+                onRestart = { restartCollection("원격 재시작 명령") },
+                log = { log(this@CollectorService, it) },
+            )
+            nodeSync = sync
+            nodeSyncJob = scope.launch { sync.run() }
+        }
+    }
+
+    /** 실행 중인 포그라운드 서비스를 유지한 채 플러그인·소스를 안전하게 정지 후 재시작한다. */
+    private fun restartCollection(reason: String) {
+        log(this, "수집기 재시작 시작($reason)")
+        status = "재시작 중…"
+        getSystemService(NotificationManager::class.java).notify(1, notification(status))
+        handler.post {
+            try {
+                for (r in tickers) handler.removeCallbacks(r)
+                tickers.clear()
+                for (s in eventSources.values) try { s.close() } catch (_: Exception) {}
+                eventSources.clear()
+                for (p in plugins) try { p.stop() } catch (_: Exception) {}
+                if (::spans.isInitialized) try { spans.closeAll(db.now()) } catch (_: Exception) {}
+                for (p in plugins) try { p.close() } catch (_: Exception) {}
+                plugins.clear()
+                installs.clear()
+                startedAtIso = Instant.now().toString()
+                lastError = null
+                loadAndStart()
+                log(this, "수집기 재시작 완료: 플러그인 ${plugins.size}개, 소스 ${eventSources.keys}")
+                nodeSync?.triggerNow()
+            } catch (e: Exception) {
+                lastError = e.message
+                status = "재시작 실패: ${e.message}"
+                log(this, "수집기 재시작 실패: $e")
+                getSystemService(NotificationManager::class.java).notify(1, notification(status))
+            }
         }
     }
 
@@ -179,6 +251,8 @@ class CollectorService : Service() {
                 } catch (_: Exception) {}
             }
         }
+        pluginsCount = plugins.size
+        activeSources = eventSources.keys.sorted()
         status = if (micDegraded) "수집 중 · 마이크 대기(앱 열면 재개)" else "수집 중 · 플러그인 ${plugins.size}개"
         getSystemService(NotificationManager::class.java).notify(1, notification(status))
     }
@@ -205,6 +279,9 @@ class CollectorService : Service() {
         try { Thread.sleep(1000) } catch (_: Exception) {}
         uploadJob?.let { j: Job -> j.cancel(); kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull<Unit>(4000) { j.join() } } }
         if (::queue.isInitialized) { log(this, "종료. 큐 남은 건수 ${queue.count()}"); queue.close() }
+        queueCountProvider = null
+        activeSources = emptyList()
+        pluginsCount = 0
         if (::db.isInitialized) db.close()
         thread.quitSafely()
         status = "꺼짐"

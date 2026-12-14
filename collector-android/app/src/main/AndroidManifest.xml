@@ -85,6 +85,12 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".NodeCommandReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="dev.hyeseong.secondbrain.collector.ACTION_NODE_COMMAND" />
+            </intent-filter>
+        </receiver>
+
         <!-- Health Connect 권한 화면의 개인정보 안내 -->
         <activity android:name=".ui.PrivacyActivity" android:exported="true">
             <intent-filter>

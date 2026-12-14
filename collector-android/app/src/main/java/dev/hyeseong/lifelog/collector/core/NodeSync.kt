@@ -10,9 +10,12 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.sources.AudioSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -31,13 +34,19 @@ import java.time.format.DateTimeFormatter
 class NodeSync(
     private val context: Context,
     private val cfg: Config,
+    private val onRestart: () -> Unit = {},
     private val log: (String) -> Unit,
 ) {
     private val stateFile = File(context.filesDir, "blob_uploads.json")
+    private val wakeCh = Channel<Unit>(Channel.CONFLATED)
+
+    fun triggerNow() {
+        wakeCh.trySend(Unit)
+    }
 
     suspend fun run() {
         if (!cfg.usesApi) return
-        delay(10_000L) // 부팅 직후 부하 피하기
+        delay(5_000L) // 부팅 직후 부하 피하기
         while (true) {
             try {
                 sendLightweightHeartbeat()
@@ -50,7 +59,7 @@ class NodeSync(
             catch (e: Exception) { log("녹음 업로드 오류: ${e.message}") }
 
             val intervalMs = cfg.nodeSyncIntervalMinutes.coerceAtLeast(1) * 60_000L
-            delay(intervalMs) // 설정된 주기(기본 15분, 배터리 절약)
+            withTimeoutOrNull(intervalMs) { wakeCh.receive() }
         }
     }
 
@@ -72,8 +81,10 @@ class NodeSync(
             if (batPct != null) put("batteryPct", batPct)
             if (charging != null) put("charging", charging)
             if (tempC != null) put("tempC", tempC)
+            put("meta", CollectorService.snapshotMeta(context))
         }
 
+        val nodeId = cfg.device.ifBlank { "phone" }
         val conn = (URL("$base/api/nodes/heartbeat").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
@@ -82,10 +93,65 @@ class NodeSync(
             setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
             setRequestProperty("Content-Type", "application/json")
         }
+        var respText: String? = null
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            if (code !in 200..299) log("하트비트 응답 $code")
+            if (code in 200..299) {
+                respText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                log("하트비트 응답 $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+
+        if (!respText.isNullOrBlank()) {
+            handlePendingCommands(nodeId, respText)
+        }
+    }
+
+    private fun handlePendingCommands(nodeId: String, ackJson: String) {
+        val root = try { JSONObject(ackJson) } catch (_: Exception) { return }
+        val cmds = root.optJSONArray("pendingCommands") ?: return
+        var needRestart = false
+        for (i in 0 until cmds.length()) {
+            val c = cmds.optJSONObject(i) ?: continue
+            val id = c.optLong("id", 0L)
+            val kind = c.optString("kind", "")
+            if (id <= 0L || kind.isBlank()) continue
+            when (kind) {
+                "restart_collector" -> {
+                    ackCommand(nodeId, id, true, "수집기 재시작 실행")
+                    needRestart = true
+                }
+                "sync_now" -> {
+                    ackCommand(nodeId, id, true, "즉시 동기화 실행")
+                }
+                else -> {
+                    ackCommand(nodeId, id, false, "지원하지 않는 명령: $kind")
+                }
+            }
+        }
+        if (needRestart) onRestart()
+    }
+
+    private fun ackCommand(nodeId: String, commandId: Long, ok: Boolean, result: String) {
+        val base = cfg.apiUrl.trimEnd('/')
+        val payload = JSONObject().put("ok", ok).put("result", result).toString()
+        val conn = (URL("$base/api/nodes/${URLEncoder.encode(nodeId, "UTF-8")}/commands/$commandId/ack").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            conn.responseCode
+        } catch (e: Exception) {
+            log("명령 #$commandId 응답 보고 실패: ${e.message}")
         } finally {
             conn.disconnect()
         }
