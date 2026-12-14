@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -85,7 +86,11 @@ class WatchCollectorService : Service() {
         queueCount = queue.count()
         backendLabel = backend.modeLabel
 
-        val hasBodySensors = checkSelfPermission(android.Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+        val hasBodySensors = if (Build.VERSION.SDK_INT >= 36) {
+            checkSelfPermission("android.permission.health.READ_HEART_RATE") == PackageManager.PERMISSION_GRANTED
+        } else {
+            checkSelfPermission(android.Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+        }
         val fgType = if (hasBodySensors) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
         } else {
@@ -123,8 +128,9 @@ class WatchCollectorService : Service() {
                 },
             )
         } else {
-            lastError = "BODY_SENSORS 권한 필요"
-            statusText = "권한 대기 (BODY_SENSORS)"
+            val missingPerm = if (Build.VERSION.SDK_INT >= 36) "READ_HEART_RATE" else "BODY_SENSORS"
+            lastError = "$missingPerm 권한 필요"
+            statusText = "권한 대기 ($missingPerm)"
         }
 
         windowJob = scope.launch {

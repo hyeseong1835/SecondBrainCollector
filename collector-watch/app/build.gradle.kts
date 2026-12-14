@@ -14,14 +14,19 @@ android {
         applicationId = "dev.hyeseong.secondbrain.collector.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
 
     sourceSets.getByName("main").kotlin.directories.add(if (shsAar.isEmpty) "src/noshs/java" else "src/shs/java")
 
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

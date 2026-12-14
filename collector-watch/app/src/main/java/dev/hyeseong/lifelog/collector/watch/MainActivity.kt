@@ -72,6 +72,10 @@ class MainActivity : Activity() {
         col.addView(syncBtn)
         scroll.addView(col)
         setContentView(scroll)
+
+        if (cfg.isConfigured && cfg.autoStart && !WatchCollectorService.running) {
+            runCatching { WatchCollectorService.start(this) }
+        }
     }
 
     override fun onResume() {
@@ -108,6 +112,20 @@ class MainActivity : Activity() {
 
     private fun requestWatchPermissions() {
         val need = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 36) {
+            if (checkSelfPermission("android.permission.health.READ_HEART_RATE") != PackageManager.PERMISSION_GRANTED) {
+                need += "android.permission.health.READ_HEART_RATE"
+            }
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                need += Manifest.permission.POST_NOTIFICATIONS
+            }
+            if (need.isNotEmpty()) {
+                requestPermissions(need.toTypedArray(), 100)
+            } else if (checkSelfPermission("android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf("android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"), 101)
+            }
+            return
+        }
         if (checkSelfPermission(Manifest.permission.BODY_SENSORS) != PackageManager.PERMISSION_GRANTED) {
             need += Manifest.permission.BODY_SENSORS
         }
