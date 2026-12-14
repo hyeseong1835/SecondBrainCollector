@@ -15,7 +15,7 @@ object WatchApiClient {
         for (line in rowJsonLines) arr.put(JSONObject(line))
         val body = JSONObject().put("rows", arr).toString()
 
-        val conn = (URL("$base/api/collector/rows?table=health__point@1").openConnection() as HttpURLConnection).apply {
+        val conn = (URL("$base/api/collector/rows?table=health%2Fpoint%401").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
             readTimeout = 30_000

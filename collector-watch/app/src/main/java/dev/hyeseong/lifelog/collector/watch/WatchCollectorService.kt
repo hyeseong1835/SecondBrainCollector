@@ -188,6 +188,16 @@ class WatchCollectorService : Service() {
                 queue.dropFirst(batch.size)
                 queueCount = queue.count()
             }
+            lastUploadIso = Instant.now().toString()
+            lastError = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e.message ?: "업로드 오류"
+            Log.w(TAG, "전송 실패: ${e.message}")
+        }
+
+        try {
             val (batPct, charging) = readBattery()
             val appVer = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0" }.getOrDefault("0.1.0")
             val collectorMeta = JSONObject().apply {
@@ -204,13 +214,11 @@ class WatchCollectorService : Service() {
                 if (!lastError.isNullOrBlank()) put("lastError", lastError)
             }
             WatchApiClient.sendHeartbeat(cfg, batPct, charging, JSONObject().put("collector", collectorMeta))
-            lastUploadIso = Instant.now().toString()
-            lastError = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            lastError = e.message ?: "업로드 오류"
-            Log.w(TAG, "전송 실패: ${e.message}")
+            if (lastError.isNullOrBlank()) lastError = e.message ?: "하트비트 오류"
+            Log.w(TAG, "하트비트 실패: ${e.message}")
         }
     }
 
