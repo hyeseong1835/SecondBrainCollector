@@ -14,8 +14,8 @@ android {
         applicationId = "dev.hyeseong.secondbrain.collector.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
     }
 
     sourceSets.getByName("main").kotlin.directories.add(if (shsAar.isEmpty) "src/noshs/java" else "src/shs/java")

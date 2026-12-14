@@ -30,11 +30,15 @@ class SamsungSensorBackend : SensorBackend {
                 try {
                     val svc = service ?: return
                     val avail = svc.trackingCapability.supportHealthTrackerTypes
-                    if (HealthTrackerType.HEART_RATE_CONTINUOUS !in avail) {
-                        onLog("이 워치에서 HEART_RATE_CONTINUOUS가 지원되지 않습니다.")
-                        return
+                    val trackerType = when {
+                        HealthTrackerType.HEART_RATE_CONTINUOUS in avail -> HealthTrackerType.HEART_RATE_CONTINUOUS
+                        HealthTrackerType.HEART_RATE in avail -> HealthTrackerType.HEART_RATE
+                        else -> {
+                            onLog("이 워치에서 HEART_RATE 트래커가 지원되지 않습니다.")
+                            return
+                        }
                     }
-                    val t = svc.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)
+                    val t = svc.getHealthTracker(trackerType)
                     tracker = t
                     t.setEventListener(object : HealthTracker.TrackerEventListener {
                         override fun onDataReceived(list: MutableList<DataPoint>) {

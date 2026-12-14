@@ -13,3 +13,9 @@ collector-android/app/build/
 collector-android/local.properties
 collector-android/.kotlin/
 collector-android/app/libs/*.aar
+collector-watch/.gradle/
+collector-watch/build/
+collector-watch/app/build/
+collector-watch/local.properties
+collector-watch/.kotlin/
+collector-watch/app/libs/*.aar
