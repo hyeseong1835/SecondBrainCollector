@@ -97,11 +97,20 @@ class MainActivity : Activity() {
             val hr = sample.heartRateBpm?.let { " · ${it.toInt()}bpm" } ?: ""
             "스트레스 ${sample.stressScore.toInt()}$hrv$hr"
         }
+        val wornText = when (WatchCollectorService.lastWorn) {
+            true -> "착용 중"
+            false -> "미착용"
+            null -> "착용 미상"
+        }
+        val batText = WatchCollectorService.lastBatteryPct?.let {
+            "${it.toInt()}%${if (WatchCollectorService.lastCharging == true) " (충전 중)" else ""}"
+        } ?: "-"
         val mode = WatchCollectorService.backendLabel.ifBlank { "대기" }
         val apiState = if (cfg.isConfigured) "${cfg.device} → 연결됨" else "ADB 프로비저닝 필요"
         val err = WatchCollectorService.lastError?.let { "\n오류: $it" } ?: ""
         infoView.text = listOf(
             "상태: ${WatchCollectorService.statusText}",
+            "워치: $wornText · $batText",
             "방식: $mode",
             sampleText,
             "대기 큐: ${WatchCollectorService.queueCount}건",

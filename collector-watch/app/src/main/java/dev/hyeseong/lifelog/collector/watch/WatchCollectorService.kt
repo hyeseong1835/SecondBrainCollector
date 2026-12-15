@@ -5,11 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -38,6 +43,9 @@ class WatchCollectorService : Service() {
         @Volatile var statusText = "꺼짐"; private set
         @Volatile var backendLabel = ""; private set
         @Volatile var lastSample: StressSample? = null; private set
+        @Volatile var lastWorn: Boolean? = null; private set
+        @Volatile var lastBatteryPct: Float? = null; private set
+        @Volatile var lastCharging: Boolean? = null; private set
         @Volatile var queueCount = 0; private set
         @Volatile var lastUploadIso: String? = null; private set
         @Volatile var lastError: String? = null; private set
@@ -70,6 +78,11 @@ class WatchCollectorService : Service() {
 
     private var windowJob: Job? = null
     private var uploadJob: Job? = null
+    private var sensorManager: SensorManager? = null
+    private var offbodyListener: SensorEventListener? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    @Volatile private var lastReportedCharging: Boolean? = null
+    @Volatile private var lastReportedBatPct: Float? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -149,6 +162,8 @@ class WatchCollectorService : Service() {
             statusText = "권한 대기 ($missingPerm)"
         }
 
+        registerWearAndBatteryMonitors()
+
         uploadJob = scope.launch {
             delay(10_000L)
             while (isActive) {
@@ -207,21 +222,32 @@ class WatchCollectorService : Service() {
 
         try {
             val (batPct, charging) = readBattery()
+            lastBatteryPct = batPct
+            lastCharging = charging
+            lastReportedCharging = charging
+            lastReportedBatPct = batPct
+            val wornNow = lastWorn
             val appVer = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0" }.getOrDefault("0.1.0")
             val collectorMeta = JSONObject().apply {
                 put("running", running)
                 put("status", statusText)
                 put("appVersion", appVer)
                 if (startedAtIso != null) put("startedAt", startedAtIso)
-                put("sources", JSONArray(if (cfg.enableHealthSensors) listOf(if (backend.usesSamsungIbi) "samsung_ibi" else "hr_fallback") else listOf("battery_only")))
+                put("sources", JSONArray(
+                    if (cfg.enableHealthSensors) listOf(if (backend.usesSamsungIbi) "samsung_ibi" else "hr_fallback", "battery", "offbody")
+                    else listOf("battery", "offbody")
+                ))
                 put("queuePending", queueCount)
+                if (wornNow != null) put("worn", wornNow)
                 lastSample?.let {
                     put("lastStress", it.stressScore)
                     if (it.rmssdMs != null) put("lastRmssdMs", it.rmssdMs)
                 }
                 if (!lastError.isNullOrBlank()) put("lastError", lastError)
             }
-            WatchApiClient.sendHeartbeat(cfg, batPct, charging, JSONObject().put("collector", collectorMeta))
+            val metaRoot = JSONObject().put("collector", collectorMeta)
+            if (wornNow != null) metaRoot.put("worn", wornNow)
+            WatchApiClient.sendHeartbeat(cfg, batPct, charging, metaRoot)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -240,11 +266,60 @@ class WatchCollectorService : Service() {
         return pct to charging
     }
 
+    private fun registerWearAndBatteryMonitors() {
+        val sm = getSystemService(SensorManager::class.java)
+        sensorManager = sm
+        val offbody = sm?.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
+        if (offbody != null) {
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    val v = event.values.firstOrNull() ?: return
+                    val worn = v != 0f
+                    if (lastWorn != worn) {
+                        lastWorn = worn
+                        Log.i(TAG, "워치 착용 상태 변경: worn=$worn")
+                        wakeUpload.trySend(Unit)
+                    }
+                }
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            offbodyListener = listener
+            sm.registerListener(listener, offbody, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+
+        val br = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val (pct, charging) = readBattery()
+                lastBatteryPct = pct
+                lastCharging = charging
+                val prevChg = lastReportedCharging
+                val prevPct = lastReportedBatPct
+                val chgFlipped = charging != null && charging != prevChg
+                val reachedFull = charging == true && pct != null && pct >= 100f && (prevPct == null || prevPct < 100f || prevChg != true)
+                val stepDelta = charging == true && pct != null && prevPct != null && kotlin.math.abs(pct - prevPct) >= 5f
+                if (chgFlipped || reachedFull || stepDelta) {
+                    Log.i(TAG, "배터리/충전 변화 감지: pct=$pct charging=$charging -> 즉시 전송")
+                    wakeUpload.trySend(Unit)
+                }
+            }
+        }
+        batteryReceiver = br
+        registerReceiver(br, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        })
+    }
+
     override fun onDestroy() {
         running = false
         statusText = "꺼짐"
         windowJob?.cancel()
         uploadJob?.cancel()
+        offbodyListener?.let { l -> runCatching { sensorManager?.unregisterListener(l) } }
+        offbodyListener = null
+        batteryReceiver?.let { r -> runCatching { unregisterReceiver(r) } }
+        batteryReceiver = null
         backend.stop()
         super.onDestroy()
     }
