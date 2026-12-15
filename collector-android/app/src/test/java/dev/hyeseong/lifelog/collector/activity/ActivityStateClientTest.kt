@@ -35,11 +35,11 @@ class ActivityStateClientTest {
         val state = ActivityStateClient.parseResolvedState(json)
         assertEquals("bedtime", state.stateId)
         assertEquals(2, state.buttons.size)
-        assertEquals("🌃 15분", ActivityStateClient.formatShortChip(state))
+        assertEquals("15분", ActivityStateClient.formatShortChip(state))
         assertTrue(ActivityStateClient.isUndoable(state.undoableUntil, 0L))
 
         val overdueState = state.copy(overdue = true, remainingMinutes = -12)
-        assertEquals("⚠️ +12분", ActivityStateClient.formatShortChip(overdueState))
+        assertEquals("+12분", ActivityStateClient.formatShortChip(overdueState))
         assertFalse(ActivityStateClient.isUndoable("2020-01-01T00:00:00Z", 1_700_000_000_000L))
     }
 

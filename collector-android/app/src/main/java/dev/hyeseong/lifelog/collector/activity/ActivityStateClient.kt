@@ -116,16 +116,16 @@ object ActivityStateClient {
     fun formatShortChip(state: ResolvedActivityState): String {
         val rem = state.remainingMinutes
         val chip = when {
-            state.overdue && rem != null -> "⚠️ +${kotlin.math.abs(rem)}분"
+            state.overdue && rem != null -> "+${kotlin.math.abs(rem)}분"
             rem != null && rem >= 60 -> {
                 val h = rem / 60
                 val m = rem % 60
-                if (m > 0) "${state.icon} ${h}h${m}" else "${state.icon} ${h}시간"
+                if (m > 0) "${h}h${m}" else "${h}시간"
             }
-            rem != null -> "${state.icon} ${rem}분"
-            else -> "${state.icon} ${state.name}"
+            rem != null -> "${rem}분"
+            else -> state.name
         }
-        return if (chip.length > 12) chip.take(12) else chip
+        return if (chip.length > 7) chip.take(7) else chip
     }
 
     fun isUndoable(undoableUntil: String?, nowEpochMs: Long = System.currentTimeMillis()): Boolean {
