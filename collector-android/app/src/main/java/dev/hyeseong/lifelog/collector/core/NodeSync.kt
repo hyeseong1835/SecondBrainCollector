@@ -63,7 +63,7 @@ class NodeSync(
         }
     }
 
-    private fun sendLightweightHeartbeat() {
+    private suspend fun sendLightweightHeartbeat() {
         val base = cfg.apiUrl.trimEnd('/')
         val (batPct, charging, tempC) = readBattery()
         val memPct = readMemPct()
@@ -81,7 +81,10 @@ class NodeSync(
             if (batPct != null) put("batteryPct", batPct)
             if (charging != null) put("charging", charging)
             if (tempC != null) put("tempC", tempC)
-            put("meta", CollectorService.snapshotMeta(context))
+            val meta = CollectorService.snapshotMeta(context)
+            val fcmToken = CollectorFcm.getToken(context)
+            if (!fcmToken.isNullOrBlank()) meta.put("fcmToken", fcmToken)
+            put("meta", meta)
         }
 
         val nodeId = cfg.device.ifBlank { "phone" }

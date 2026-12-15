@@ -7,6 +7,7 @@ bin/
 obj/
 
 # Android
+google-services.json
 collector-android/.gradle/
 collector-android/build/
 collector-android/app/build/

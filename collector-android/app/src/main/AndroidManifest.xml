@@ -47,6 +47,7 @@
     </queries>
 
     <application
+        android:name=".CollectorApp"
         android:label="SecondBrain Collector"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -86,11 +87,13 @@
             </intent-filter>
         </receiver>
 
-        <receiver android:name=".NodeCommandReceiver" android:exported="true">
+        <service
+            android:name=".CollectorMessagingService"
+            android:exported="false">
             <intent-filter>
-                <action android:name="dev.hyeseong.secondbrain.collector.ACTION_NODE_COMMAND" />
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
-        </receiver>
+        </service>
 
         <!-- Health Connect 권한 화면의 개인정보 안내 -->
         <activity android:name=".ui.PrivacyActivity" android:exported="true">
