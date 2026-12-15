@@ -51,6 +51,11 @@ class MainActivity : ComponentActivity() {
             window.decorView.postDelayed({
                 if (Config(this).autostart) startForegroundService(Intent(this, CollectorService::class.java))
             }, 800L)
+        } else if (!CollectorService.running) {
+            dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier.showStoppedAlert(
+                this,
+                "수집이 꺼져 있습니다. [수집 시작]을 눌러 켜세요."
+            )
         }
         setContent { MaterialTheme(colorScheme = CollectorDarkScheme) { App(this) } }
     }

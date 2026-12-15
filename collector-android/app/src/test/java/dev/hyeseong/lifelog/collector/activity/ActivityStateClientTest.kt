@@ -73,4 +73,41 @@ class ActivityStateClientTest {
         assertEquals(19L, res.openThreadId)
         assertTrue(res.undoable)
     }
+
+    @Test
+    fun toJson_roundTrips_and_dismissBackoff_throttles() {
+        val orig = ActivityStateClient.parseResolvedState("""
+            {
+              "logId": 10,
+              "stateId": "focus",
+              "name": "집중 작업",
+              "icon": "🎯",
+              "accent": "primary",
+              "title": "코딩",
+              "subtitle": "다음: 09:00",
+              "showProgress": true,
+              "progressPct": 25.0,
+              "remainingMinutes": 60,
+              "overdue": false,
+              "guardMode": "strict",
+              "delayCount": 0,
+              "delayedMinutes": 0,
+              "buttons": [
+                { "id": "finish_focus", "label": "완료", "style": "primary", "requireUnlock": false }
+              ],
+              "undoableUntil": null
+            }
+        """.trimIndent())
+
+        val parsed = ActivityStateClient.parseResolvedState(ActivityStateClient.toJson(orig))
+        assertEquals(orig.stateId, parsed.stateId)
+        assertEquals(orig.title, parsed.title)
+        assertEquals(orig.buttons.size, parsed.buttons.size)
+
+        DismissBackoff.reset()
+        assertEquals(1_200L, DismissBackoff.nextDelayMs(10_000L))
+        assertEquals(1_200L, DismissBackoff.nextDelayMs(12_000L))
+        assertEquals(10_000L, DismissBackoff.nextDelayMs(15_000L))
+        assertEquals(1_200L, DismissBackoff.nextDelayMs(60_000L))
+    }
 }
