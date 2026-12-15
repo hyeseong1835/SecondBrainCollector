@@ -11,34 +11,80 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.ui.MainActivity
+import java.io.File
 
 /**
- * 네이버 지도 대중교통 알림 스타일의 상시 활동 상태 알림(ID=2).
- * Android 16(API 36)에서는 Live Updates(ProgressStyle + PromotedOngoing)와 Samsung Now Bar 칩을 함께 설정한다.
+ * 네이버 지도 대중교통 알림 스타일의 단일 상시 활동 상태 알림(ID=1, 포그라운드 서비스 겸용).
+ * 수집 중일 때는 별도 "수집 중" 알림을 띄우지 않고 이 알림 하나만 표시하며, 수집이 멈춘 경우에만 ID=3 경고 알림을 띄운다.
  */
 object ActivityStateNotifier {
     const val CHANNEL_ID = "activity_state"
-    const val NOTIFICATION_ID = 2
+    const val CHANNEL_ALERT = "collector_alert"
+    const val NOTIFICATION_ID = 1
+    const val LEGACY_NOTIFICATION_ID = 2
+    const val STOPPED_NOTIFICATION_ID = 3
     private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
+    private const val CACHE_FILE = "activity_state_cache.json"
     @Volatile private var lastDiagKey: String? = null
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-        val ch = NotificationChannel(
-            CHANNEL_ID,
-            "활동 상태 (Live Update)",
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = "현재 활동 상태, 진행률, 빠른 제어 버튼 상시 표시"
-            setSound(null, null)
-            enableVibration(false)
-            setShowBadge(false)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "활동 상태 (Live Update)",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "현재 활동 상태, 진행률, 빠른 제어 버튼 상시 표시"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+            )
         }
-        nm.createNotificationChannel(ch)
+        if (nm.getNotificationChannel(CHANNEL_ALERT) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ALERT,
+                    "수집 중지 알림",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "수집 서비스가 꺼져 있을 때만 표시"
+                    setShowBadge(true)
+                }
+            )
+        }
+    }
+
+    fun buildInitialNotification(context: Context): Notification {
+        ensureChannel(context)
+        val cached = loadCached(context)
+        return build(
+            context,
+            cached ?: ResolvedActivityState(
+                logId = null,
+                stateId = "free",
+                name = "자유",
+                icon = "🟢",
+                accent = "neutral",
+                title = "자유 활동",
+                subtitle = "활동 상태 동기화 중…",
+                showProgress = false,
+                progressPct = null,
+                remainingMinutes = null,
+                overdue = false,
+                guardMode = "off",
+                delayCount = 0,
+                delayedMinutes = 0,
+                buttons = emptyList(),
+                undoableUntil = null,
+            )
+        )
     }
 
     fun show(context: Context, state: ResolvedActivityState) {
+        saveCached(context, state)
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -46,7 +92,75 @@ object ActivityStateNotifier {
         }
         ensureChannel(context)
         val nm = context.getSystemService(NotificationManager::class.java)
+        val notif = build(context, state)
+        if (Build.VERSION.SDK_INT >= 36) {
+            val diagKey = "${state.stateId}:${notif.hasPromotableCharacteristics()}:${nm.canPostPromotedNotifications()}"
+            if (diagKey != lastDiagKey) {
+                lastDiagKey = diagKey
+                CollectorService.log(
+                    context,
+                    "활동 상태 알림 진단: state=${state.stateId}, promotable=${notif.hasPromotableCharacteristics()}, canPostPromoted=${nm.canPostPromotedNotifications()}"
+                )
+            }
+        }
+        nm.cancel(LEGACY_NOTIFICATION_ID)
+        nm.cancel(STOPPED_NOTIFICATION_ID)
+        nm.notify(NOTIFICATION_ID, notif)
+    }
 
+    fun repostCachedOrFallback(context: Context) {
+        val cached = loadCached(context)
+        if (cached != null) {
+            show(context, cached)
+        } else {
+            ensureChannel(context)
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, buildInitialNotification(context))
+        }
+    }
+
+    fun showStoppedAlert(context: Context, reason: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val openPi = PendingIntent.getActivity(
+            context,
+            400,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val startPi = PendingIntent.getBroadcast(
+            context,
+            401,
+            Intent(context, ActivityStateActionReceiver::class.java).apply {
+                action = ActivityStateActionReceiver.ACTION_START_COLLECTOR
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = Notification.Builder(context, CHANNEL_ALERT)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("⚠️ SecondBrain 수집이 꺼져 있습니다")
+            .setContentText(reason)
+            .setStyle(Notification.BigTextStyle().bigText(reason))
+            .setContentIntent(openPi)
+            .setOngoing(false)
+            .setAutoCancel(false)
+            .addAction(Notification.Action.Builder(null as Icon?, "수집 시작", startPi).build())
+            .build()
+        nm.notify(STOPPED_NOTIFICATION_ID, notif)
+    }
+
+    fun cancelStoppedAlert(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.cancel(STOPPED_NOTIFICATION_ID)
+        nm.cancel(LEGACY_NOTIFICATION_ID)
+    }
+
+    fun build(context: Context, state: ResolvedActivityState): Notification {
         val subParts = ArrayList<String>()
         if (state.subtitle.isNotBlank()) subParts.add(state.subtitle)
         val rem = state.remainingMinutes
@@ -64,6 +178,14 @@ object ActivityStateNotifier {
             buildOpenPageIntent(context, "resume", null),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val deletePi = PendingIntent.getBroadcast(
+            context,
+            201,
+            Intent(context, ActivityStateActionReceiver::class.java).apply {
+                action = ActivityStateActionReceiver.ACTION_DISMISSED
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_recent_history)
@@ -74,6 +196,7 @@ object ActivityStateNotifier {
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(contentPi)
+            .setDeleteIntent(deletePi)
 
         val pct = state.progressPct?.toInt()?.coerceIn(0, 100)
         if (Build.VERSION.SDK_INT >= 36) {
@@ -136,18 +259,20 @@ object ActivityStateNotifier {
             )
         }
 
-        val notif = builder.build()
-        if (Build.VERSION.SDK_INT >= 36) {
-            val diagKey = "${state.stateId}:${notif.hasPromotableCharacteristics()}:${nm.canPostPromotedNotifications()}"
-            if (diagKey != lastDiagKey) {
-                lastDiagKey = diagKey
-                CollectorService.log(
-                    context,
-                    "활동 상태 알림 진단: state=${state.stateId}, promotable=${notif.hasPromotableCharacteristics()}, canPostPromoted=${nm.canPostPromotedNotifications()}"
-                )
-            }
-        }
-        nm.notify(NOTIFICATION_ID, notif)
+        return builder.build()
+    }
+
+    fun loadCached(context: Context): ResolvedActivityState? = try {
+        val f = File(context.filesDir, CACHE_FILE)
+        if (f.isFile) ActivityStateClient.parseResolvedState(f.readText()) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun saveCached(context: Context, state: ResolvedActivityState) {
+        try {
+            File(context.filesDir, CACHE_FILE).writeText(ActivityStateClient.toJson(state))
+        } catch (_: Exception) {}
     }
 
     fun buildOpenPageIntent(context: Context, page: String, threadId: Long?): Intent {

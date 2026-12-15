@@ -115,17 +115,29 @@ class CollectorService : Service() {
         if (granted(android.Manifest.permission.BLUETOOTH_CONNECT)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE   // 노트북 BLE 링크(laptop_link)
         if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         micDegraded = false
-        try { startForeground(1, notification("시작 중"), type) }
+        try {
+            ActivityStateNotifier.cancelStoppedAlert(this)
+            startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), type)
+        }
         catch (e: Exception) {
             // 백그라운드(부팅)에서 location/health/microphone 종류가 거부되면 specialUse로 한 번 더
             micDegraded = granted(android.Manifest.permission.RECORD_AUDIO)
             log(this, "포그라운드 종류 $type 거부, specialUse로 재시도(micDegraded=$micDegraded): ${e.message}")
-            startForeground(1, notification(if (micDegraded) "부팅 후 마이크 제한 — 탭해서 재개" else "시작 중"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }
         running = true
         startedAtIso = Instant.now().toString()
         lastError = null
-        scope.launch { try { boot() } catch (e: Exception) { log(this@CollectorService, "시작 실패: $e"); lastError = e.message; status = "시작 실패: ${e.message}"; stopSelf() } }
+        scope.launch {
+            try { boot() }
+            catch (e: Exception) {
+                log(this@CollectorService, "시작 실패: $e")
+                lastError = e.message
+                status = "시작 실패: ${e.message}"
+                ActivityStateNotifier.showStoppedAlert(this@CollectorService, "수집 시작 실패: ${e.message}")
+                stopSelf()
+            }
+        }
         return START_STICKY
     }
 
@@ -187,7 +199,6 @@ class CollectorService : Service() {
     private fun restartCollection(reason: String) {
         log(this, "수집기 재시작 시작($reason)")
         status = "재시작 중…"
-        getSystemService(NotificationManager::class.java).notify(1, notification(status))
         handler.post {
             try {
                 for (r in tickers) handler.removeCallbacks(r)
@@ -208,7 +219,6 @@ class CollectorService : Service() {
                 lastError = e.message
                 status = "재시작 실패: ${e.message}"
                 log(this, "수집기 재시작 실패: $e")
-                getSystemService(NotificationManager::class.java).notify(1, notification(status))
             }
         }
     }
@@ -285,7 +295,6 @@ class CollectorService : Service() {
         pluginsCount = plugins.size
         activeSources = eventSources.keys.sorted()
         status = if (micDegraded) "수집 중 · 마이크 대기(앱 열면 재개)" else "수집 중 · 플러그인 ${plugins.size}개"
-        getSystemService(NotificationManager::class.java).notify(1, notification(status))
     }
 
     private fun tick(period: Long, body: () -> Unit) {
@@ -318,6 +327,11 @@ class CollectorService : Service() {
         if (::db.isInitialized) db.close()
         thread.quitSafely()
         status = "꺼짐"
+        getSystemService(NotificationManager::class.java).apply {
+            cancel(ActivityStateNotifier.NOTIFICATION_ID)
+            cancel(ActivityStateNotifier.LEGACY_NOTIFICATION_ID)
+        }
+        ActivityStateNotifier.showStoppedAlert(this, "수집기가 중지되었습니다. 탭하거나 [수집 시작]을 누르세요.")
         super.onDestroy()
     }
 

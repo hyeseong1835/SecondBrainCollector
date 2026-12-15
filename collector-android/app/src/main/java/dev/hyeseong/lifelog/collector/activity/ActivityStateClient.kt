@@ -1,6 +1,7 @@
 package dev.hyeseong.lifelog.collector.activity
 
 import dev.hyeseong.lifelog.collector.core.Config
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -99,6 +100,37 @@ object ActivityStateClient {
         )
     }
 
+    fun toJson(state: ResolvedActivityState): String {
+        val btns = JSONArray()
+        for (b in state.buttons) {
+            btns.put(
+                JSONObject()
+                    .put("id", b.id)
+                    .put("label", b.label)
+                    .put("style", b.style)
+                    .put("requireUnlock", b.requireUnlock)
+            )
+        }
+        return JSONObject()
+            .put("logId", state.logId)
+            .put("stateId", state.stateId)
+            .put("name", state.name)
+            .put("icon", state.icon)
+            .put("accent", state.accent)
+            .put("title", state.title)
+            .put("subtitle", state.subtitle)
+            .put("showProgress", state.showProgress)
+            .put("progressPct", state.progressPct)
+            .put("remainingMinutes", state.remainingMinutes)
+            .put("overdue", state.overdue)
+            .put("guardMode", state.guardMode)
+            .put("delayCount", state.delayCount)
+            .put("delayedMinutes", state.delayedMinutes)
+            .put("buttons", btns)
+            .put("undoableUntil", state.undoableUntil)
+            .toString()
+    }
+
     fun parseActionResponse(json: String): ActivityActionResponse {
         val o = JSONObject(json)
         val stateObj = o.getJSONObject("state")
@@ -162,5 +194,29 @@ object ActivityStateClient {
         } finally {
             conn.disconnect()
         }
+    }
+}
+
+/**
+ * 실수로 상시 알림을 스와이프해 지웠을 때 즉시 복원하되, 반복 삭제 시 백오프로 과도한 루프를 막는다.
+ */
+object DismissBackoff {
+    private const val WINDOW_MS = 30_000L
+    private const val NORMAL_DELAY_MS = 1_200L
+    private const val BACKOFF_DELAY_MS = 10_000L
+    private val timestamps = ArrayDeque<Long>()
+
+    @Synchronized
+    fun nextDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
+        while (timestamps.isNotEmpty() && nowMs - timestamps.first() > WINDOW_MS) {
+            timestamps.removeFirst()
+        }
+        timestamps.addLast(nowMs)
+        return if (timestamps.size >= 3) BACKOFF_DELAY_MS else NORMAL_DELAY_MS
+    }
+
+    @Synchronized
+    fun reset() {
+        timestamps.clear()
     }
 }
