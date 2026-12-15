@@ -1,0 +1,76 @@
+package dev.hyeseong.lifelog.collector.activity
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ActivityStateClientTest {
+    @Test
+    fun parseResolvedState_and_formatShortChip_work() {
+        val json = """
+            {
+              "logId": 42,
+              "stateId": "bedtime",
+              "name": "수면 준비",
+              "icon": "🌃",
+              "accent": "warning",
+              "title": "잠자기 준비 중",
+              "subtitle": "23:30 목표",
+              "showProgress": true,
+              "progressPct": 50.0,
+              "remainingMinutes": 15,
+              "overdue": false,
+              "guardMode": "bedtime_guard",
+              "delayCount": 1,
+              "delayedMinutes": 15,
+              "buttons": [
+                { "id": "start_sleep", "label": "잠들기 시작", "style": "primary", "requireUnlock": false },
+                { "id": "delay_15", "label": "15분 미루기", "style": "secondary", "requireUnlock": false }
+              ],
+              "undoableUntil": "2099-01-01T00:00:00+09:00"
+            }
+        """.trimIndent()
+
+        val state = ActivityStateClient.parseResolvedState(json)
+        assertEquals("bedtime", state.stateId)
+        assertEquals(2, state.buttons.size)
+        assertEquals("🌃 15분", ActivityStateClient.formatShortChip(state))
+        assertTrue(ActivityStateClient.isUndoable(state.undoableUntil, 0L))
+
+        val overdueState = state.copy(overdue = true, remainingMinutes = -12)
+        assertEquals("⚠️ +12분", ActivityStateClient.formatShortChip(overdueState))
+        assertFalse(ActivityStateClient.isUndoable("2020-01-01T00:00:00Z", 1_700_000_000_000L))
+    }
+
+    @Test
+    fun parseActionResponse_readsOpenHubAndThread() {
+        val json = """
+            {
+              "state": {
+                "logId": 7,
+                "stateId": "free",
+                "name": "자유",
+                "icon": "🌿",
+                "accent": "primary",
+                "title": "자유 활동",
+                "subtitle": "",
+                "showProgress": false,
+                "guardMode": "normal",
+                "delayCount": 0,
+                "delayedMinutes": 0,
+                "buttons": []
+              },
+              "openHub": "resume",
+              "openThreadId": 19,
+              "undoable": true
+            }
+        """.trimIndent()
+
+        val res = ActivityStateClient.parseActionResponse(json)
+        assertEquals("free", res.state.stateId)
+        assertEquals("resume", res.openHub)
+        assertEquals(19L, res.openThreadId)
+        assertTrue(res.undoable)
+    }
+}

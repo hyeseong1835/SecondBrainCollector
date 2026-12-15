@@ -1,0 +1,147 @@
+package dev.hyeseong.lifelog.collector.activity
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
+import android.os.Build
+import dev.hyeseong.lifelog.collector.ui.MainActivity
+
+/**
+ * 네이버 지도 대중교통 알림 스타일의 상시 활동 상태 알림(ID=2).
+ * Android 16(API 36)에서는 Live Updates(ProgressStyle + PromotedOngoing)와 Samsung Now Bar 칩을 함께 설정한다.
+ */
+object ActivityStateNotifier {
+    const val CHANNEL_ID = "activity_state"
+    const val NOTIFICATION_ID = 2
+    private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
+
+    fun ensureChannel(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            "활동 상태 (Live Update)",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "현재 활동 상태, 진행률, 빠른 제어 버튼 상시 표시"
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    fun show(context: Context, state: ResolvedActivityState) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java)
+
+        val subParts = ArrayList<String>()
+        if (state.subtitle.isNotBlank()) subParts.add(state.subtitle)
+        val rem = state.remainingMinutes
+        if (rem != null) {
+            subParts.add(if (state.overdue || rem < 0) "${kotlin.math.abs(rem)}분 초과" else "${rem}분 남음")
+        }
+        if (state.delayCount > 0) {
+            subParts.add("미룸 ${state.delayCount}회(+${state.delayedMinutes}분)")
+        }
+        val bodyText = if (subParts.isEmpty()) state.name else subParts.joinToString(" · ")
+
+        val contentPi = PendingIntent.getActivity(
+            context,
+            200,
+            buildOpenPageIntent(context, "resume", null),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            .setContentTitle("${state.icon} ${state.title}")
+            .setContentText(bodyText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(contentPi)
+
+        val pct = state.progressPct?.toInt()?.coerceIn(0, 100)
+        if (Build.VERSION.SDK_INT >= 36) {
+            builder.addExtras(android.os.Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            builder.setShortCriticalText(ActivityStateClient.formatShortChip(state))
+            if (state.showProgress && pct != null) {
+                builder.setStyle(
+                    Notification.ProgressStyle()
+                        .setProgress(pct)
+                        .setStyledByProgress(true)
+                )
+            }
+        } else if (state.showProgress && pct != null) {
+            builder.setProgress(100, pct, false)
+        }
+
+        val actionButtons = state.buttons.take(3)
+        var reqCode = 300
+        for (btn in actionButtons) {
+            val intent = Intent(context, ActivityStateActionReceiver::class.java).apply {
+                action = ActivityStateActionReceiver.ACTION_EXEC_BUTTON
+                putExtra(ActivityStateActionReceiver.EXTRA_BUTTON_ID, btn.id)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                reqCode++,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null as Icon?,
+                    btn.label,
+                    pi,
+                ).build()
+            )
+        }
+
+        if (ActivityStateClient.isUndoable(state.undoableUntil) && actionButtons.size < 3) {
+            val undoIntent = Intent(context, ActivityStateActionReceiver::class.java).apply {
+                action = ActivityStateActionReceiver.ACTION_UNDO
+            }
+            val undoPi = PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                undoIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null as Icon?,
+                    "되돌리기",
+                    undoPi,
+                ).build()
+            )
+        }
+
+        nm.notify(NOTIFICATION_ID, builder.build())
+    }
+
+    fun buildOpenPageIntent(context: Context, page: String, threadId: Long?): Intent {
+        val launch = context.packageManager.getLaunchIntentForPackage(MOBILE_PACKAGE)
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            launch.putExtra("page", page)
+            if (threadId != null) launch.putExtra("threadId", threadId)
+            return launch
+        }
+        return Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+    }
+}

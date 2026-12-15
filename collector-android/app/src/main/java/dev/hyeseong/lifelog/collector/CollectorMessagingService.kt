@@ -27,17 +27,32 @@ class CollectorMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["kind"] != "node_command") return
-        val cmdKind = message.data["commandKind"] ?: ""
-        CollectorService.log(applicationContext, "원격 명령 깨우기 수신(FCM): $cmdKind")
-        val svc = Intent(applicationContext, CollectorService::class.java).apply {
-            action = CollectorService.ACTION_WAKE_SYNC
-            putExtra("commandKind", cmdKind)
-        }
-        try {
-            startForegroundService(svc)
-        } catch (e: Exception) {
-            CollectorService.log(applicationContext, "원격 명령 서비스 깨우기 실패: ${e.message}")
+        when (message.data["kind"]) {
+            "node_command" -> {
+                val cmdKind = message.data["commandKind"] ?: ""
+                CollectorService.log(applicationContext, "원격 명령 깨우기 수신(FCM): $cmdKind")
+                val svc = Intent(applicationContext, CollectorService::class.java).apply {
+                    action = CollectorService.ACTION_WAKE_SYNC
+                    putExtra("commandKind", cmdKind)
+                }
+                try {
+                    startForegroundService(svc)
+                } catch (e: Exception) {
+                    CollectorService.log(applicationContext, "원격 명령 서비스 깨우기 실패: ${e.message}")
+                }
+            }
+            "activity_state_changed" -> {
+                val stateId = message.data["stateId"] ?: ""
+                CollectorService.log(applicationContext, "활동 상태 변경 푸시 수신(FCM): $stateId")
+                val svc = Intent(applicationContext, CollectorService::class.java).apply {
+                    action = CollectorService.ACTION_REFRESH_ACTIVITY_STATE
+                }
+                try {
+                    startForegroundService(svc)
+                } catch (e: Exception) {
+                    CollectorService.log(applicationContext, "활동 상태 알림 깨우기 실패: ${e.message}")
+                }
+            }
         }
     }
 }
