@@ -84,9 +84,11 @@ class WatchCollectorService : Service() {
         cfg = WatchConfig(this)
         queue = PointQueue(this)
         queueCount = queue.count()
-        backendLabel = backend.modeLabel
+        backendLabel = if (cfg.enableHealthSensors) backend.modeLabel else "헬스 센서 비활성"
 
-        val hasBodySensors = if (Build.VERSION.SDK_INT >= 36) {
+        val hasBodySensors = if (!cfg.enableHealthSensors) {
+            false
+        } else if (Build.VERSION.SDK_INT >= 36) {
             checkSelfPermission("android.permission.health.READ_HEART_RATE") == PackageManager.PERMISSION_GRANTED
         } else {
             checkSelfPermission(android.Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
@@ -96,19 +98,26 @@ class WatchCollectorService : Service() {
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         }
+        val initialNotif = if (!cfg.enableHealthSensors) "배터리·상태 대기 중 (헬스 센서 비활성)" else "수집 중 (${backend.modeLabel})"
         try {
-            startForeground(1, buildNotification("수집 중 (${backend.modeLabel})"), fgType)
+            startForeground(1, buildNotification(initialNotif), fgType)
         } catch (e: Exception) {
-            Log.w(TAG, "health 포그라운드 시작 실패, specialUse로 재시도: ${e.message}")
+            Log.w(TAG, "포그라운드 시작 실패, specialUse로 재시도: ${e.message}")
             startForeground(1, buildNotification("수집 대기"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }
 
         running = true
         startedAtIso = Instant.now().toString()
         lastError = null
-        statusText = "수집 중 · ${backend.modeLabel}"
+        statusText = if (!cfg.enableHealthSensors) {
+            "배터리·상태 대기 중 (헬스 센서 비활성)"
+        } else {
+            "수집 중 · ${backend.modeLabel}"
+        }
 
-        if (hasBodySensors) {
+        if (!cfg.enableHealthSensors) {
+            Log.i(TAG, "삼성 헬스/심박 센서 수집이 비활성화되어 있습니다.")
+        } else if (hasBodySensors) {
             backend.start(
                 context = this,
                 onIbi = { ibis, hr ->
@@ -127,18 +136,17 @@ class WatchCollectorService : Service() {
                     statusText = msg
                 },
             )
+            windowJob = scope.launch {
+                val windowMs = cfg.windowMinutes * 60_000L
+                while (isActive) {
+                    delay(windowMs)
+                    flushSampleWindow()
+                }
+            }
         } else {
             val missingPerm = if (Build.VERSION.SDK_INT >= 36) "READ_HEART_RATE" else "BODY_SENSORS"
             lastError = "$missingPerm 권한 필요"
             statusText = "권한 대기 ($missingPerm)"
-        }
-
-        windowJob = scope.launch {
-            val windowMs = cfg.windowMinutes * 60_000L
-            while (isActive) {
-                delay(windowMs)
-                flushSampleWindow()
-            }
         }
 
         uploadJob = scope.launch {
@@ -205,7 +213,7 @@ class WatchCollectorService : Service() {
                 put("status", statusText)
                 put("appVersion", appVer)
                 if (startedAtIso != null) put("startedAt", startedAtIso)
-                put("sources", JSONArray(listOf(if (backend.usesSamsungIbi) "samsung_ibi" else "hr_fallback")))
+                put("sources", JSONArray(if (cfg.enableHealthSensors) listOf(if (backend.usesSamsungIbi) "samsung_ibi" else "hr_fallback") else listOf("battery_only")))
                 put("queuePending", queueCount)
                 lastSample?.let {
                     put("lastStress", it.stressScore)
@@ -255,7 +263,7 @@ class WatchCollectorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_stat_watch_collector)
             .setContentTitle("SB Watch Collector")
             .setContentText(text)
             .setContentIntent(tap)
