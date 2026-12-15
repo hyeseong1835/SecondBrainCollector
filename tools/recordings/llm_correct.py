@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -130,22 +131,30 @@ def build_prompt(
     participants: list[str] | None = None,
     vocab_hints: dict | None = None,
     person_hints: dict[str, list[str]] | None = None,
+    custom_instructions: str | None = None,
+    system_contract: str | None = None,
 ) -> str:
     """교정 규칙·컨텍스트·청크 구간을 담은 프롬프트를 만든다."""
-    lines = [
-        "당신은 한국어 음성 전사(STT) 오인식 교정기입니다.",
-        "아래 규칙을 반드시 지키세요:",
-        "1. 잘못 들은 단어, 고유명사(인명·지명·서비스명·전문용어), 띄어쓰기 오류만 고칩니다.",
-        "2. 문장부호만 바꾸거나, 말투를 다듬거나, 구어체를 문어체로 바꾸거나, 없는 말을 덧붙이지 마세요.",
-        "3. 화자 이름, 구간 번호(seq), 구간 순서는 바꾸지 마세요.",
-        "4. 문맥상 확실히 오인식인 부분만 고치고, 애매하면 원문을 유지하세요.",
-        "5. 오직 [교정 대상] 구간만 교정하세요. [앞 문맥]과 [뒤 문맥]은 참고용입니다.",
-        "6. 반드시 아래 JSON 형식만 출력하세요(설명·인사말·마크다운 금지):",
-        '{"edits": [{"seq": 3, "pairs": [{"from": "원문 속 바꿀 구절", "to": "고친 구절"}]}]}',
-        '바꿀 내용이 없으면 {"edits": []} 만 출력하세요.',
-        '각 "from"은 해당 seq 원문에 그대로 존재하는 부분 문자열이어야 합니다.',
-        "",
-    ]
+    if custom_instructions and custom_instructions.strip():
+        lines = [custom_instructions.strip()]
+        if system_contract and system_contract.strip():
+            lines.append(system_contract.strip())
+        lines.append("")
+    else:
+        lines = [
+            "당신은 한국어 음성 전사(STT) 오인식 교정기입니다.",
+            "아래 규칙을 반드시 지키세요:",
+            "1. 잘못 들은 단어, 고유명사(인명·지명·서비스명·전문용어), 띄어쓰기 오류만 고칩니다.",
+            "2. 문장부호만 바꾸거나, 말투를 다듬거나, 구어체를 문어체로 바꾸거나, 없는 말을 덧붙이지 마세요.",
+            "3. 화자 이름, 구간 번호(seq), 구간 순서는 바꾸지 마세요.",
+            "4. 문맥상 확실히 오인식인 부분만 고치고, 애매하면 원문을 유지하세요.",
+            "5. 오직 [교정 대상] 구간만 교정하세요. [앞 문맥]과 [뒤 문맥]은 참고용입니다.",
+            "6. 반드시 아래 JSON 형식만 출력하세요(설명·인사말·마크다운 금지):",
+            '{"edits": [{"seq": 3, "pairs": [{"from": "원문 속 바꿀 구절", "to": "고친 구절"}]}]}',
+            '바꿀 내용이 없으면 {"edits": []} 만 출력하세요.',
+            '각 "from"은 해당 seq 원문에 그대로 존재하는 부분 문자열이어야 합니다.',
+            "",
+        ]
 
     ctx_parts = []
     if participants:
@@ -360,6 +369,74 @@ def run_provider(
     return _extract_json_object(proc.stdout or "")
 
 
+def fetch_remote_prompt(api_call, key: str = "stt_correct") -> tuple[str | None, str | None]:
+    """SecondBrainApi 프롬프트 편집기에 저장된 (본문, 잠금 출력 계약)을 가져온다. 실패 시 (None, None)."""
+    try:
+        obj = api_call("GET", f"/api/ai/prompts/{urllib.parse.quote(key)}")
+        if isinstance(obj, dict):
+            body = (obj.get("body") or "").strip() or None
+            contract = (obj.get("systemContract") or "").strip() or None
+            return body, contract
+    except Exception:
+        pass
+    return None, None
+
+
+def run_provider_via_worker(
+    api_call,
+    provider: str,
+    prompt: str,
+    *,
+    system_prompt: str = "",
+    model: str | None = None,
+    timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+    poll_interval: float = 1.0,
+    sleep_fn=time.sleep,
+) -> dict:
+    """범용 구독 AI 워커 잡 큐(/api/ai/jobs)를 통해 교정 JSON을 받는다."""
+    job = api_call("POST", "/api/ai/jobs", {
+        "kind": "stt_correct",
+        "lane": "batch",
+        "priority": 10,
+        "provider": provider,
+        "model": model,
+        "executionMode": "structured",
+        "sessionPolicy": "stateless",
+        "promptKey": "stt_correct",
+        "systemPrompt": system_prompt,
+        "userPrompt": prompt,
+    })
+    job_id = job["id"] if isinstance(job, dict) else None
+    if not job_id:
+        raise ProviderError("워커 잡 생성 응답에 id가 없습니다.", kind="error", provider=provider)
+
+    deadline = time.monotonic() + max(5, timeout_sec)
+    while time.monotonic() < deadline:
+        cur = api_call("GET", f"/api/ai/jobs/{job_id}")
+        status = (cur.get("status") or "").lower() if isinstance(cur, dict) else ""
+        if status == "done":
+            out_json = cur.get("outputJson")
+            if isinstance(out_json, dict) and "edits" in out_json:
+                return out_json
+            return _extract_json_object(cur.get("outputText") or "")
+        if status == "rate_limited":
+            raise ProviderError(
+                cur.get("error") or f"{provider} 사용량 한도에 걸렸습니다.",
+                kind="quota",
+                provider=provider,
+            )
+        if status in ("auth_required", "failed", "cancelled"):
+            err_kind = cur.get("errorKind") or ("auth" if status == "auth_required" else "error")
+            raise ProviderError(
+                cur.get("error") or f"{provider} 워커 잡 실패({status})",
+                kind=err_kind,
+                provider=provider,
+            )
+        sleep_fn(poll_interval)
+
+    raise ProviderError(f"{provider} 워커 잡 #{job_id} 응답 시간 초과({timeout_sec}초)", kind="timeout", provider=provider)
+
+
 def correct_segments(
     segments: list[dict],
     *,
@@ -368,6 +445,10 @@ def correct_segments(
     participants: list[str] | None = None,
     vocab_hints: dict | None = None,
     person_hints: dict[str, list[str]] | None = None,
+    custom_instructions: str | None = None,
+    system_contract: str | None = None,
+    via_worker: bool = False,
+    api_call=None,
     max_segs: int = DEFAULT_MAX_SEGS,
     max_chars: int = DEFAULT_MAX_CHARS,
     ctx_before: int = DEFAULT_CTX_BEFORE,
@@ -396,8 +477,17 @@ def correct_segments(
             participants=participants,
             vocab_hints=vocab_hints,
             person_hints=person_hints,
+            custom_instructions=custom_instructions,
+            system_contract=system_contract,
         )
-        raw_obj = run_provider(provider, prompt, model=model, timeout_sec=timeout_sec, runner=runner)
+        if via_worker:
+            if api_call is None:
+                raise ValueError("via_worker=True일 때 api_call이 필요합니다.")
+            raw_obj = run_provider_via_worker(
+                api_call, provider, prompt, model=model, timeout_sec=timeout_sec
+            )
+        else:
+            raw_obj = run_provider(provider, prompt, model=model, timeout_sec=timeout_sec, runner=runner)
         edits, dropped = validate_chunk_edits(raw_obj, ch["targets"])
         all_edits.extend(edits)
         all_dropped.extend(dropped)
@@ -443,6 +533,7 @@ def main():
     ap.add_argument("--max-segs", type=int, default=DEFAULT_MAX_SEGS)
     ap.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SEC)
+    ap.add_argument("--via-worker", action="store_true", help="로컬 CLI 대신 homedesk 범용 AI 워커(/api/ai/jobs)로 실행")
     ap.add_argument("--progress-json", action="store_true", help="@@progress JSON 줄 출력")
     a = ap.parse_args()
 
@@ -537,6 +628,8 @@ def main():
     except Exception:
         person_hints_map = None
 
+    remote_body, remote_contract = fetch_remote_prompt(call, "stt_correct")
+
     try:
         result = correct_segments(
             segs,
@@ -545,6 +638,10 @@ def main():
             participants=participants,
             vocab_hints=vocab_hints,
             person_hints=person_hints_map,
+            custom_instructions=remote_body,
+            system_contract=remote_contract,
+            via_worker=a.via_worker,
+            api_call=call,
             max_segs=a.max_segs,
             max_chars=a.max_chars,
             timeout_sec=a.timeout,

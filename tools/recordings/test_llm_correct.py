@@ -127,6 +127,51 @@ class LlmCorrectTests(unittest.TestCase):
         self.assertEqual(len(res["edits"]), 2)
         self.assertEqual(res["segmentHash"], LC.segment_hash(segs))
 
+    def test_run_provider_via_worker_polls_and_maps_rate_limit(self):
+        calls = []
+        polls = [
+            {"id": 501, "status": "queued"},
+            {"id": 501, "status": "done", "outputJson": {"edits": [{"seq": 0, "pairs": [{"from": "시술도", "to": "시설도"}]}]}},
+        ]
+
+        def fake_api(method, path, body=None):
+            calls.append((method, path, body))
+            if method == "POST" and path == "/api/ai/jobs":
+                self.assertEqual(body["lane"], "batch")
+                self.assertEqual(body["executionMode"], "structured")
+                self.assertEqual(body["sessionPolicy"], "stateless")
+                return {"id": 501, "status": "queued"}
+            if method == "GET" and path == "/api/ai/jobs/501":
+                return polls.pop(0)
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        obj = LC.run_provider_via_worker(fake_api, "claude", "prompt", sleep_fn=lambda _: None)
+        self.assertEqual(obj["edits"][0]["seq"], 0)
+        self.assertEqual(len(calls), 3)
+
+        def rate_limited_api(method, path, body=None):
+            if method == "POST":
+                return {"id": 502, "status": "queued"}
+            return {"id": 502, "status": "rate_limited", "error": "한도 도달"}
+
+        with self.assertRaises(LC.ProviderError) as ctx:
+            LC.run_provider_via_worker(rate_limited_api, "claude", "prompt", sleep_fn=lambda _: None)
+        self.assertEqual(ctx.exception.kind, "quota")
+
+    def test_fetch_remote_prompt_and_build_prompt(self):
+        def fake_api(method, path, body=None):
+            return {"body": "커스텀 지시문", "systemContract": '{"edits": []}'}
+
+        body, contract = LC.fetch_remote_prompt(fake_api, "stt_correct")
+        self.assertEqual(body, "커스텀 지시문")
+        p = LC.build_prompt(
+            {"before": [], "targets": [{"seq": 0, "text": "테스트"}], "after": []},
+            custom_instructions=body,
+            system_contract=contract,
+        )
+        self.assertIn("커스텀 지시문", p)
+        self.assertIn('{"edits": []}', p)
+
 
 if __name__ == "__main__":
     unittest.main()
