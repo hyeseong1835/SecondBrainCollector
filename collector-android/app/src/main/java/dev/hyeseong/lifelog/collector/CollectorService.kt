@@ -10,6 +10,8 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import dev.hyeseong.lifelog.collector.activity.ActivityStateClient
+import dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier
 import dev.hyeseong.lifelog.collector.core.*
 import dev.hyeseong.lifelog.collector.js.JsPlugin
 import dev.hyeseong.lifelog.collector.sources.*
@@ -17,7 +19,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,6 +37,7 @@ class CollectorService : Service() {
     companion object {
         const val CHANNEL = "lifelog"
         const val ACTION_WAKE_SYNC = "dev.hyeseong.secondbrain.collector.ACTION_WAKE_SYNC"
+        const val ACTION_REFRESH_ACTIVITY_STATE = "dev.hyeseong.secondbrain.collector.ACTION_REFRESH_ACTIVITY_STATE"
         @Volatile var running = false; private set
         @Volatile var status = "꺼짐"; private set
         @Volatile var micDegraded = false; private set
@@ -82,6 +88,8 @@ class CollectorService : Service() {
     private var uploadJob: Job? = null
     private var nodeSyncJob: Job? = null
     private var nodeSync: NodeSync? = null
+    private var activityStateJob: Job? = null
+    private val activityWakeCh = Channel<Unit>(Channel.CONFLATED)
     private val tickers = ArrayList<Runnable>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -90,6 +98,11 @@ class CollectorService : Service() {
         if (intent?.action == ACTION_WAKE_SYNC && running) {
             log(this, "원격 명령 동기화 즉시 실행")
             nodeSync?.triggerNow()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_REFRESH_ACTIVITY_STATE && running) {
+            log(this, "활동 상태 상시 알림 즉시 갱신")
+            activityWakeCh.trySend(Unit)
             return START_STICKY
         }
         if (running) { log(this, "이미 실행 중, 시작 요청 무시"); return START_STICKY }
@@ -149,6 +162,24 @@ class CollectorService : Service() {
             )
             nodeSync = sync
             nodeSyncJob = scope.launch { sync.run() }
+            if (cfg.usesApi) {
+                activityStateJob = scope.launch { runActivityStateLoop() }
+            }
+        }
+    }
+
+    private suspend fun runActivityStateLoop() {
+        delay(2_000L)
+        while (running) {
+            try {
+                val cur = ActivityStateClient.fetchCurrent(cfg)
+                if (cur != null) ActivityStateNotifier.show(this@CollectorService, cur)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log(this@CollectorService, "활동 상태 알림 갱신 실패: ${e.message}")
+            }
+            withTimeoutOrNull(60_000L) { activityWakeCh.receive() }
         }
     }
 
@@ -278,6 +309,8 @@ class CollectorService : Service() {
         // 진행 중인 전송 배치가 끝나길 기다린 뒤 업로더를 멈춘다(DB를 먼저 닫으면 "connection closed"로 실패 로그가 남는다)
         try { Thread.sleep(1000) } catch (_: Exception) {}
         uploadJob?.let { j: Job -> j.cancel(); kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull<Unit>(4000) { j.join() } } }
+        nodeSyncJob?.cancel()
+        activityStateJob?.cancel()
         if (::queue.isInitialized) { log(this, "종료. 큐 남은 건수 ${queue.count()}"); queue.close() }
         queueCountProvider = null
         activeSources = emptyList()
