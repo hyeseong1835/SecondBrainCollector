@@ -128,6 +128,10 @@ class NodeSync(
                 "sync_now" -> {
                     ackCommand(nodeId, id, true, "즉시 동기화 실행")
                 }
+                "update_app" -> {
+                    val targetApp = c.optJSONObject("payload")?.optString("app", "collector").orEmpty().ifBlank { "collector" }
+                    AppUpdater.handleUpdateCommand(context, cfg, nodeId, id, targetApp)
+                }
                 else -> {
                     ackCommand(nodeId, id, false, "지원하지 않는 명령: $kind")
                 }
