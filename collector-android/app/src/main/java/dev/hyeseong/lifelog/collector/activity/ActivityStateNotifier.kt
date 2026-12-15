@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.os.Build
+import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.ui.MainActivity
 
 /**
@@ -19,6 +20,7 @@ object ActivityStateNotifier {
     const val CHANNEL_ID = "activity_state"
     const val NOTIFICATION_ID = 2
     private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
+    @Volatile private var lastDiagKey: String? = null
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -83,9 +85,14 @@ object ActivityStateNotifier {
                         .setProgress(pct)
                         .setStyledByProgress(true)
                 )
+            } else {
+                builder.setStyle(Notification.BigTextStyle().bigText(bodyText))
             }
-        } else if (state.showProgress && pct != null) {
-            builder.setProgress(100, pct, false)
+        } else {
+            builder.setStyle(Notification.BigTextStyle().bigText(bodyText))
+            if (state.showProgress && pct != null) {
+                builder.setProgress(100, pct, false)
+            }
         }
 
         val actionButtons = state.buttons.take(3)
@@ -129,7 +136,18 @@ object ActivityStateNotifier {
             )
         }
 
-        nm.notify(NOTIFICATION_ID, builder.build())
+        val notif = builder.build()
+        if (Build.VERSION.SDK_INT >= 36) {
+            val diagKey = "${state.stateId}:${notif.hasPromotableCharacteristics()}:${nm.canPostPromotedNotifications()}"
+            if (diagKey != lastDiagKey) {
+                lastDiagKey = diagKey
+                CollectorService.log(
+                    context,
+                    "활동 상태 알림 진단: state=${state.stateId}, promotable=${notif.hasPromotableCharacteristics()}, canPostPromoted=${nm.canPostPromotedNotifications()}"
+                )
+            }
+        }
+        nm.notify(NOTIFICATION_ID, notif)
     }
 
     fun buildOpenPageIntent(context: Context, page: String, threadId: Long?): Intent {
