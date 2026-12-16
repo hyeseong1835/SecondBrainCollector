@@ -54,6 +54,17 @@ class CollectorMessagingService : FirebaseMessagingService() {
                     CollectorService.log(applicationContext, "활동 상태 알림 깨우기 실패: ${e.message}")
                 }
             }
+            "share_board_signal" -> {
+                val signalId = message.data["signalId"] ?: ""
+                val boardSlug = message.data["boardSlug"] ?: ""
+                CollectorService.log(applicationContext, "Share Board 시그널 수신(FCM): board=$boardSlug, signalId=$signalId")
+                ActivityStateNotifier.showShareBoardSignal(
+                    applicationContext,
+                    message.data,
+                    message.notification?.title,
+                    message.notification?.body,
+                )
+            }
             else -> {
                 if (ActivityStateNotifier.isFocusNudgeMessage(message.data)) {
                     val channel = ActivityStateNotifier.selectFocusNudgeChannel(message.data)

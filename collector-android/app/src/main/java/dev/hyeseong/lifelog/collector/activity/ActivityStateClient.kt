@@ -43,6 +43,22 @@ data class ActivityActionResponse(
     val undoable: Boolean,
 )
 
+data class ShareBoardSignalPayload(
+    val signalId: Long,
+    val boardSlug: String,
+    val boardName: String,
+    val buttonKey: String,
+    val focusGuardAction: String,
+    val title: String,
+    val body: String,
+)
+
+data class ShareBoardReplyAction(
+    val label: String,
+    val replyText: String,
+    val pauseFocusGuard: Boolean,
+)
+
 /**
  * SecondBrainApi 독립 활동 상태 계층 클라이언트 및 순수 포맷터.
  */
@@ -64,6 +80,73 @@ object ActivityStateClient {
         if (!cfg.usesApi || cfg.apiKey.isBlank()) return null
         val resp = request(cfg, "POST", "/api/activity-states/undo", "{}") ?: return null
         return parseResolvedState(resp)
+    }
+
+    fun parseShareBoardSignal(
+        data: Map<String, String>,
+        fallbackTitle: String? = null,
+        fallbackBody: String? = null,
+    ): ShareBoardSignalPayload? {
+        val kind = data["kind"]?.trim()?.lowercase().orEmpty()
+        if (kind != "share_board_signal") return null
+        val signalId = data["signalId"]?.trim()?.toLongOrNull() ?: return null
+        if (signalId <= 0L) return null
+        val title = data["title"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "HS Share Board"
+        val body = data["body"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackBody?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+        return ShareBoardSignalPayload(
+            signalId = signalId,
+            boardSlug = data["boardSlug"]?.trim().orEmpty(),
+            boardName = data["boardName"]?.trim().orEmpty(),
+            buttonKey = data["buttonKey"]?.trim().orEmpty(),
+            focusGuardAction = data["focusGuardAction"]?.trim().orEmpty(),
+            title = title,
+            body = body,
+        )
+    }
+
+    fun buildShareBoardReplyActions(focusGuardAction: String): List<ShareBoardReplyAction> {
+        val first = if (focusGuardAction.trim().equals("meal_pause", ignoreCase = true)) {
+            ShareBoardReplyAction(
+                label = "🍽️ 식사 중지·지금 감",
+                replyText = "지금 나가요! (식사 일시정지)",
+                pauseFocusGuard = true,
+            )
+        } else {
+            ShareBoardReplyAction(
+                label = "✅ 지금 확인·감",
+                replyText = "지금 확인했어요! 바로 갈게요.",
+                pauseFocusGuard = false,
+            )
+        }
+        return listOf(
+            first,
+            ShareBoardReplyAction(
+                label = "⏰ 5분만요!",
+                replyText = "5분만요!",
+                pauseFocusGuard = false,
+            ),
+            ShareBoardReplyAction(
+                label = "💬 잠깐만요",
+                replyText = "잠깐만요, 마무리 중!",
+                pauseFocusGuard = false,
+            ),
+        )
+    }
+
+    fun buildShareBoardReplyJson(replyText: String, pauseFocusGuard: Boolean): String =
+        JSONObject()
+            .put("replyText", replyText)
+            .put("pauseFocusGuard", pauseFocusGuard)
+            .toString()
+
+    fun replyShareBoardSignal(cfg: Config, signalId: Long, replyText: String, pauseFocusGuard: Boolean): Boolean {
+        if (!cfg.usesApi || cfg.apiKey.isBlank() || signalId <= 0L) return false
+        val body = buildShareBoardReplyJson(replyText, pauseFocusGuard)
+        return request(cfg, "POST", "/api/share-boards/signals/$signalId/reply", body) != null
     }
 
     fun parseResolvedState(json: String): ResolvedActivityState {

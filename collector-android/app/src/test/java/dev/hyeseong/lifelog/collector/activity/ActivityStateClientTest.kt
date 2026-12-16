@@ -1,7 +1,10 @@
 package dev.hyeseong.lifelog.collector.activity
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -150,5 +153,48 @@ class ActivityStateClientTest {
         assertEquals(2, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN.size)
         assertEquals(0L, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN[0])
         assertEquals(120L, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN[1])
+    }
+
+    @Test
+    fun shareBoardSignal_parsesPayload_and_buildsReplyJson() {
+        assertNull(ActivityStateClient.parseShareBoardSignal(mapOf("kind" to "activity_state_changed", "signalId" to "1")))
+        assertNull(ActivityStateClient.parseShareBoardSignal(mapOf("kind" to "share_board_signal", "signalId" to "abc")))
+
+        val parsed = ActivityStateClient.parseShareBoardSignal(
+            data = mapOf(
+                "kind" to "share_board_signal",
+                "signalId" to "123",
+                "boardSlug" to "mom",
+                "boardName" to "엄마 보드",
+                "buttonKey" to "eat_meal",
+                "focusGuardAction" to "meal_pause",
+                "title" to "엄마: 밥먹어!",
+                "body" to "밥 먹으러 나와!",
+            )
+        )
+        assertNotNull(parsed)
+        assertEquals(123L, parsed!!.signalId)
+        assertEquals("mom", parsed.boardSlug)
+        assertEquals("meal_pause", parsed.focusGuardAction)
+        assertEquals("엄마: 밥먹어!", parsed.title)
+        assertEquals("밥 먹으러 나와!", parsed.body)
+
+        val mealActions = ActivityStateClient.buildShareBoardReplyActions("meal_pause")
+        assertEquals(3, mealActions.size)
+        assertEquals("🍽️ 식사 중지·지금 감", mealActions[0].label)
+        assertTrue(mealActions[0].pauseFocusGuard)
+        assertEquals("⏰ 5분만요!", mealActions[1].label)
+        assertFalse(mealActions[1].pauseFocusGuard)
+        assertEquals("💬 잠깐만요", mealActions[2].label)
+        assertFalse(mealActions[2].pauseFocusGuard)
+
+        val defaultActions = ActivityStateClient.buildShareBoardReplyActions("")
+        assertEquals(3, defaultActions.size)
+        assertEquals("✅ 지금 확인·감", defaultActions[0].label)
+        assertFalse(defaultActions[0].pauseFocusGuard)
+
+        val replyJson = JSONObject(ActivityStateClient.buildShareBoardReplyJson(mealActions[0].replyText, mealActions[0].pauseFocusGuard))
+        assertEquals("지금 나가요! (식사 일시정지)", replyJson.getString("replyText"))
+        assertTrue(replyJson.getBoolean("pauseFocusGuard"))
     }
 }

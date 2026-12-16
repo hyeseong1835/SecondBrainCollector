@@ -1,5 +1,6 @@
 package dev.hyeseong.lifelog.collector.activity
 
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,7 +20,12 @@ class ActivityStateActionReceiver : BroadcastReceiver() {
         const val ACTION_UNDO = "dev.hyeseong.secondbrain.collector.ACTION_UNDO_ACTIVITY_STATE"
         const val ACTION_DISMISSED = "dev.hyeseong.secondbrain.collector.ACTION_ACTIVITY_NOTIF_DISMISSED"
         const val ACTION_START_COLLECTOR = "dev.hyeseong.secondbrain.collector.ACTION_START_COLLECTOR"
+        const val ACTION_SHARE_BOARD_REPLY = "dev.hyeseong.secondbrain.collector.ACTION_SHARE_BOARD_REPLY"
         const val EXTRA_BUTTON_ID = "buttonId"
+        const val EXTRA_SIGNAL_ID = "signalId"
+        const val EXTRA_REPLY_TEXT = "replyText"
+        const val EXTRA_PAUSE_FOCUS_GUARD = "pauseFocusGuard"
+        const val EXTRA_NOTIF_ID = "notifId"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -27,6 +33,10 @@ class ActivityStateActionReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         val action = intent.action
         val buttonId = intent.getStringExtra(EXTRA_BUTTON_ID)
+        val signalId = intent.getLongExtra(EXTRA_SIGNAL_ID, -1L)
+        val replyText = intent.getStringExtra(EXTRA_REPLY_TEXT)
+        val pauseFocusGuard = intent.getBooleanExtra(EXTRA_PAUSE_FOCUS_GUARD, false)
+        val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -62,6 +72,21 @@ class ActivityStateActionReceiver : BroadcastReceiver() {
                         ActivityStateNotifier.cancelStoppedAlert(appCtx)
                         appCtx.startForegroundService(Intent(appCtx, CollectorService::class.java))
                         CollectorService.log(appCtx, "중지 알림에서 수집 시작 실행")
+                    }
+                    ACTION_SHARE_BOARD_REPLY -> if (signalId > 0L && !replyText.isNullOrBlank()) {
+                        val ok = ActivityStateClient.replyShareBoardSignal(cfg, signalId, replyText, pauseFocusGuard)
+                        if (ok) {
+                            if (notifId > 0) {
+                                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                                nm.cancel(ActivityStateNotifier.SHARE_BOARD_TAG, notifId)
+                            }
+                            if (pauseFocusGuard) {
+                                ActivityStateClient.fetchCurrent(cfg)?.let { ActivityStateNotifier.show(appCtx, it) }
+                            }
+                            CollectorService.log(appCtx, "Share Board 빠른 답장 완료(signalId=$signalId, pause=$pauseFocusGuard)")
+                        } else {
+                            CollectorService.log(appCtx, "Share Board 빠른 답장 실패(signalId=$signalId)")
+                        }
                     }
                 }
             } catch (e: Exception) {

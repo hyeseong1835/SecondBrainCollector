@@ -21,10 +21,13 @@ object ActivityStateNotifier {
     const val CHANNEL_ID = "activity_state"
     const val CHANNEL_ALERT = "collector_alert"
     const val CHANNEL_FOCUS_GUARD_WATCH_HAPTIC = "focus_guard_watch_haptic"
+    const val CHANNEL_SHARE_BOARD = "share_board_signals"
     const val NOTIFICATION_ID = 1
     const val LEGACY_NOTIFICATION_ID = 2
     const val STOPPED_NOTIFICATION_ID = 3
     const val FOCUS_NUDGE_NOTIFICATION_ID = 4001
+    const val SHARE_BOARD_TAG = "share-board-signal"
+    private const val SHARE_BOARD_NOTIFICATION_BASE_ID = 5000
     val WATCH_HAPTIC_VIBRATION_PATTERN = longArrayOf(0L, 120L)
     private const val FOCUS_NUDGE_TAG = "focus-guard-nudge"
     private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
@@ -124,6 +127,19 @@ object ActivityStateNotifier {
                     enableVibration(true)
                     vibrationPattern = WATCH_HAPTIC_VIBRATION_PATTERN
                     setShowBadge(false)
+                }
+            )
+        }
+        if (nm.getNotificationChannel(CHANNEL_SHARE_BOARD) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_SHARE_BOARD,
+                    "HS Share Board 호출",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "외부 공유 보드에서 보낸 호출과 빠른 답장 알림"
+                    enableVibration(true)
+                    setShowBadge(true)
                 }
             )
         }
@@ -271,6 +287,60 @@ object ActivityStateNotifier {
             .setOnlyAlertOnce(false)
             .build()
         nm.notify(FOCUS_NUDGE_TAG, FOCUS_NUDGE_NOTIFICATION_ID, notif)
+    }
+
+    fun showShareBoardSignal(
+        context: Context,
+        data: Map<String, String>,
+        fallbackTitle: String? = null,
+        fallbackBody: String? = null,
+    ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val payload = ActivityStateClient.parseShareBoardSignal(data, fallbackTitle, fallbackBody) ?: return
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val notifId = SHARE_BOARD_NOTIFICATION_BASE_ID + (payload.signalId % 1000L).toInt()
+        val openPi = PendingIntent.getActivity(
+            context,
+            10_000 + notifId,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = Notification.Builder(context, CHANNEL_SHARE_BOARD)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(payload.title)
+            .setContentText(payload.body)
+            .setStyle(Notification.BigTextStyle().bigText(payload.body))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+
+        val actions = ActivityStateClient.buildShareBoardReplyActions(payload.focusGuardAction)
+        val baseReqCode = 20_000 + ((payload.signalId % 100_000L).toInt() * 10)
+        actions.forEachIndexed { idx, act ->
+            val intent = Intent(context, ActivityStateActionReceiver::class.java).apply {
+                action = ActivityStateActionReceiver.ACTION_SHARE_BOARD_REPLY
+                putExtra(ActivityStateActionReceiver.EXTRA_SIGNAL_ID, payload.signalId)
+                putExtra(ActivityStateActionReceiver.EXTRA_REPLY_TEXT, act.replyText)
+                putExtra(ActivityStateActionReceiver.EXTRA_PAUSE_FOCUS_GUARD, act.pauseFocusGuard)
+                putExtra(ActivityStateActionReceiver.EXTRA_NOTIF_ID, notifId)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                baseReqCode + idx,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(Notification.Action.Builder(null as Icon?, act.label, pi).build())
+        }
+
+        nm.notify(SHARE_BOARD_TAG, notifId, builder.build())
     }
 
     fun build(context: Context, state: ResolvedActivityState): Notification {
