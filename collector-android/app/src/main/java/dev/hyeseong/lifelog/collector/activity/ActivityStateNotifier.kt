@@ -20,12 +20,69 @@ import java.io.File
 object ActivityStateNotifier {
     const val CHANNEL_ID = "activity_state"
     const val CHANNEL_ALERT = "collector_alert"
+    const val CHANNEL_FOCUS_GUARD_WATCH_HAPTIC = "focus_guard_watch_haptic"
     const val NOTIFICATION_ID = 1
     const val LEGACY_NOTIFICATION_ID = 2
     const val STOPPED_NOTIFICATION_ID = 3
+    const val FOCUS_NUDGE_NOTIFICATION_ID = 4001
+    val WATCH_HAPTIC_VIBRATION_PATTERN = longArrayOf(0L, 120L)
+    private const val FOCUS_NUDGE_TAG = "focus-guard-nudge"
     private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
     private const val CACHE_FILE = "activity_state_cache.json"
     @Volatile private var lastDiagKey: String? = null
+
+    private val FOCUS_NUDGE_KINDS = setOf(
+        "focus_drift_stage1",
+        "focus_drift_soft",
+        "focus_guard_haptic",
+        "focus_guard_watch_haptic",
+        "focus_drift",
+        "focus_drift_warn",
+        "focus_nudge",
+    )
+
+    private val SOFT_WATCH_HAPTIC_KINDS = setOf(
+        "focus_drift_stage1",
+        "focus_drift_soft",
+        "focus_guard_haptic",
+        "focus_guard_watch_haptic",
+    )
+
+    fun isFocusNudgeMessage(data: Map<String, String>): Boolean {
+        val kind = data["kind"]?.trim()?.lowercase().orEmpty()
+        val channel = data["channel"]?.trim()?.lowercase().orEmpty()
+        val channelId = data["channelId"]?.trim()?.lowercase().orEmpty()
+        return kind in FOCUS_NUDGE_KINDS ||
+            channel == CHANNEL_FOCUS_GUARD_WATCH_HAPTIC ||
+            channelId == CHANNEL_FOCUS_GUARD_WATCH_HAPTIC
+    }
+
+    /**
+     * 1단계 소프트 집중 이탈 넛지는 무음+짧은 단일 진동 채널(focus_guard_watch_haptic)로 보내
+     * 폰 알람 소음 없이 Galaxy Watch5로만 조용한 진동이 미러링되도록 한다.
+     */
+    fun selectFocusNudgeChannel(data: Map<String, String>): String {
+        val kind = data["kind"]?.trim()?.lowercase().orEmpty()
+        val stage = data["stage"]?.trim().orEmpty()
+        val mode = data["mode"]?.trim()?.lowercase().orEmpty()
+        val soft = data["soft"]?.trim()?.lowercase().orEmpty()
+        val channel = data["channel"]?.trim()?.lowercase().orEmpty()
+        val channelId = data["channelId"]?.trim()?.lowercase().orEmpty()
+
+        val isExplicitQuietChannel =
+            channel == CHANNEL_FOCUS_GUARD_WATCH_HAPTIC ||
+                channelId == CHANNEL_FOCUS_GUARD_WATCH_HAPTIC
+        val isStage1SoftNudge =
+            kind in SOFT_WATCH_HAPTIC_KINDS ||
+                ((kind == "focus_drift" || kind == "focus_nudge") &&
+                    (stage == "1" || mode == "soft" || soft == "true"))
+
+        return if (isExplicitQuietChannel || isStage1SoftNudge) {
+            CHANNEL_FOCUS_GUARD_WATCH_HAPTIC
+        } else {
+            CHANNEL_ALERT
+        }
+    }
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -52,6 +109,21 @@ object ActivityStateNotifier {
                 ).apply {
                     description = "수집 서비스가 꺼져 있을 때만 표시"
                     setShowBadge(true)
+                }
+            )
+        }
+        if (nm.getNotificationChannel(CHANNEL_FOCUS_GUARD_WATCH_HAPTIC) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+                    "집중 가드 (조용한 워치 진동)",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "1단계 집중 이탈 시 소리 없이 워치에만 짧은 진동 전달"
+                    setSound(null, null)
+                    enableVibration(true)
+                    vibrationPattern = WATCH_HAPTIC_VIBRATION_PATTERN
+                    setShowBadge(false)
                 }
             )
         }
@@ -158,6 +230,47 @@ object ActivityStateNotifier {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.cancel(STOPPED_NOTIFICATION_ID)
         nm.cancel(LEGACY_NOTIFICATION_ID)
+    }
+
+    fun showFocusNudge(
+        context: Context,
+        data: Map<String, String>,
+        fallbackTitle: String? = null,
+        fallbackBody: String? = null,
+    ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(context)
+        val channelId = selectFocusNudgeChannel(data)
+        val title = data["title"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "🎯 집중 복귀 알림"
+        val body = data["body"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackBody?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "현재 활동으로 돌아와 볼까요?"
+
+        val openPi = PendingIntent.getActivity(
+            context,
+            402,
+            buildOpenPageIntent(context, "resume", null),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val notif = Notification.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .build()
+        nm.notify(FOCUS_NUDGE_TAG, FOCUS_NUDGE_NOTIFICATION_ID, notif)
     }
 
     fun build(context: Context, state: ResolvedActivityState): Notification {

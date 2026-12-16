@@ -3,6 +3,7 @@ package dev.hyeseong.lifelog.collector
 import android.content.Intent
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier
 import dev.hyeseong.lifelog.collector.core.CollectorFcm
 
 /**
@@ -51,6 +52,21 @@ class CollectorMessagingService : FirebaseMessagingService() {
                     startForegroundService(svc)
                 } catch (e: Exception) {
                     CollectorService.log(applicationContext, "활동 상태 알림 깨우기 실패: ${e.message}")
+                }
+            }
+            else -> {
+                if (ActivityStateNotifier.isFocusNudgeMessage(message.data)) {
+                    val channel = ActivityStateNotifier.selectFocusNudgeChannel(message.data)
+                    CollectorService.log(
+                        applicationContext,
+                        "집중 가드 넛지 수신(FCM): kind=${message.data["kind"]}, channel=$channel",
+                    )
+                    ActivityStateNotifier.showFocusNudge(
+                        applicationContext,
+                        message.data,
+                        message.notification?.title,
+                        message.notification?.body,
+                    )
                 }
             }
         }

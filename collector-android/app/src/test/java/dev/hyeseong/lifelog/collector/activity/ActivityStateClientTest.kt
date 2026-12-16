@@ -118,4 +118,37 @@ class ActivityStateClientTest {
         assertEquals(10_000L, DismissBackoff.nextDelayMs(15_000L))
         assertEquals(1_200L, DismissBackoff.nextDelayMs(60_000L))
     }
+
+    @Test
+    fun focusNudgeChannelRouting_routesStage1SoftToQuietWatchHapticChannel() {
+        assertTrue(ActivityStateNotifier.isFocusNudgeMessage(mapOf("kind" to "focus_drift_stage1")))
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("kind" to "focus_drift_stage1")),
+        )
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("kind" to "focus_drift_soft")),
+        )
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("kind" to "focus_drift", "stage" to "1")),
+        )
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("kind" to "focus_nudge", "soft" to "true")),
+        )
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_FOCUS_GUARD_WATCH_HAPTIC,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("channel" to "focus_guard_watch_haptic")),
+        )
+        assertEquals(
+            ActivityStateNotifier.CHANNEL_ALERT,
+            ActivityStateNotifier.selectFocusNudgeChannel(mapOf("kind" to "focus_drift_warn", "stage" to "2")),
+        )
+        assertFalse(ActivityStateNotifier.isFocusNudgeMessage(mapOf("kind" to "activity_state_changed")))
+        assertEquals(2, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN.size)
+        assertEquals(0L, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN[0])
+        assertEquals(120L, ActivityStateNotifier.WATCH_HAPTIC_VIBRATION_PATTERN[1])
+    }
 }
