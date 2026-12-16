@@ -172,9 +172,9 @@ class NodeSync(
         var changed = false
 
         if (dir.isDirectory) {
+            // AudioSource는 .part에 인코딩한 뒤 닫힐 때 .m4a로 원자적 이름 변경하므로 .m4a는 즉시 업로드 가능
             val files = dir.walkTopDown()
                 .filter { it.isFile && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
-                .filter { now - it.lastModified() >= minAgeMs }
                 .sortedByDescending { it.lastModified() }
                 .toList()
 

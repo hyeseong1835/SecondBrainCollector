@@ -38,6 +38,7 @@ class CollectorService : Service() {
         const val CHANNEL = "lifelog"
         const val ACTION_WAKE_SYNC = "dev.hyeseong.secondbrain.collector.ACTION_WAKE_SYNC"
         const val ACTION_REFRESH_ACTIVITY_STATE = "dev.hyeseong.secondbrain.collector.ACTION_REFRESH_ACTIVITY_STATE"
+        const val ACTION_SYNC_CALENDAR = "dev.hyeseong.secondbrain.collector.ACTION_SYNC_CALENDAR"
         @Volatile var running = false; private set
         @Volatile var status = "꺼짐"; private set
         @Volatile var micDegraded = false; private set
@@ -88,6 +89,7 @@ class CollectorService : Service() {
     private var uploadJob: Job? = null
     private var nodeSyncJob: Job? = null
     private var nodeSync: NodeSync? = null
+    private var calendarSync: CalendarSyncSource? = null
     private var activityStateJob: Job? = null
     private val activityWakeCh = Channel<Unit>(Channel.CONFLATED)
     private val tickers = ArrayList<Runnable>()
@@ -103,6 +105,11 @@ class CollectorService : Service() {
         if (intent?.action == ACTION_REFRESH_ACTIVITY_STATE && running) {
             log(this, "활동 상태 상시 알림 즉시 갱신")
             activityWakeCh.trySend(Unit)
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_SYNC_CALENDAR && running) {
+            log(this, "캘린더 동기화 즉시 실행")
+            calendarSync?.triggerNow("설정 변경")
             return START_STICKY
         }
         if (running) { log(this, "이미 실행 중, 시작 요청 무시"); return START_STICKY }
@@ -176,6 +183,12 @@ class CollectorService : Service() {
             nodeSyncJob = scope.launch { sync.run() }
             if (cfg.usesApi) {
                 activityStateJob = scope.launch { runActivityStateLoop() }
+                calendarSync = CalendarSyncSource(
+                    context = this@CollectorService,
+                    cfg = cfg,
+                    scope = scope,
+                    log = { log(this@CollectorService, it) },
+                ).also { it.start() }
             }
         }
     }
@@ -267,7 +280,17 @@ class CollectorService : Service() {
 
         for (p in plugins) try { p.start(); log(this, "[${p.manifest.id}] 시작") } catch (e: Exception) { log(this, "[${p.manifest.id}] start 실패: $e") }
         for (src in plugins.flatMap { it.subscribed }.distinct()) {
-            val s: EventSource = when (src) { "screen" -> ScreenSource(this); "location" -> LocationSource(this); "media" -> MediaSource(this); "notification" -> NotificationSource(this); "network" -> NetworkSource(this); "bluetooth" -> BluetoothSource(this); "laptop_link" -> LaptopLinkSource(this); "audio" -> AudioSource(this); else -> continue }
+            val s: EventSource = when (src) {
+                "screen" -> ScreenSource(this)
+                "location" -> LocationSource(this)
+                "media" -> MediaSource(this)
+                "notification" -> NotificationSource(this)
+                "network" -> NetworkSource(this)
+                "bluetooth" -> BluetoothSource(this)
+                "laptop_link" -> LaptopLinkSource(this)
+                "audio" -> AudioSource(this) { nodeSync?.triggerNow() }
+                else -> continue
+            }
             try {
                 s.start { ev -> handler.post { for (p in plugins) p.deliver(src, ev.toString()) } }
                 eventSources[src] = s
@@ -319,6 +342,8 @@ class CollectorService : Service() {
         try { Thread.sleep(1000) } catch (_: Exception) {}
         uploadJob?.let { j: Job -> j.cancel(); kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull<Unit>(4000) { j.join() } } }
         nodeSyncJob?.cancel()
+        calendarSync?.stop()
+        calendarSync = null
         activityStateJob?.cancel()
         if (::queue.isInitialized) { log(this, "종료. 큐 남은 건수 ${queue.count()}"); queue.close() }
         queueCountProvider = null

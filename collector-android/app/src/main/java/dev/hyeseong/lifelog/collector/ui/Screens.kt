@@ -9,10 +9,10 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -20,16 +20,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
+import dev.hyeseong.lifelog.collector.CollectorService
+import dev.hyeseong.lifelog.collector.sources.CalendarSyncSource
+import dev.hyeseong.lifelog.collector.sources.DeviceCalendar
 import dev.hyeseong.lifelog.collector.sources.HealthSource
 import dev.hyeseong.lifelog.collector.sources.SamsungHealthSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -67,6 +74,7 @@ fun StatusScreen(model: AppModel) {
         Section("수집") {
             KeyValue("상태", if (model.running) "실행 중 · ${model.status}" else "꺼짐")
             KeyValue("상시 녹음", dev.hyeseong.lifelog.collector.sources.AudioSource.stateText)
+            KeyValue("캘린더 동기화", model.cfg.calendarLastSyncSummary.ifEmpty { if (CalendarSyncSource.hasPermission(model.activity)) "대기" else "권한 필요" } + if (model.cfg.calendarLastSyncAt.isNotEmpty()) " (${model.cfg.calendarLastSyncAt})" else "")
             KeyValue("큐 대기", if (model.queue < 0) "-" else "${model.queue}건")
             KeyValue("기기", model.cfg.device.ifEmpty { "(미설정)" })
             KeyValue("DB", if (model.cfg.host.isEmpty()) "(미설정)" else "${model.cfg.host}:${model.cfg.port}")
@@ -250,6 +258,7 @@ fun PermissionsScreen(model: AppModel) {
         Perm("위치 항상 허용", "화면이 꺼져도 위치·와이파이 이름 기록", has(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) { perms.launch(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) },
         Perm("근처 기기", "phone-bluetooth (블루투스 연결 기기) · phone-laptop-link (노트북 링크)", has(android.Manifest.permission.BLUETOOTH_CONNECT) && has(android.Manifest.permission.BLUETOOTH_SCAN)) { perms.launch(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN)) },
         Perm("마이크", "phone-audio (소리 있는 구간 녹음)", has(android.Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO)) },
+        Perm("캘린더 읽기", "삼성 공유 가족 캘린더 · 공휴일 서버 동기화", has(android.Manifest.permission.READ_CALENDAR)) { perms.launch(arrayOf(android.Manifest.permission.READ_CALENDAR)) },
         Perm("오디오 파일 읽기", "통화 녹음(/sdcard/Recordings/Call) 서버 자동 업로드", has(if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE)) {
             val p = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
             perms.launch(arrayOf(p))
@@ -282,8 +291,156 @@ fun PermissionsScreen(model: AppModel) {
             }
         }
         if (msg.isNotEmpty()) Text(msg)
+        CalendarSyncSection(model = model, calGranted = has(android.Manifest.permission.READ_CALENDAR), onRequestPerm = {
+            perms.launch(arrayOf(android.Manifest.permission.READ_CALENDAR))
+        })
         Text("● 허용됨 · ○ 아직 · – 이 폰/빌드에 없음. 항목을 누르면 허용 창이나 설정 화면이 열립니다. 삼성 헬스 SDK는 삼성 헬스 앱 > 설정 > 삼성 헬스 정보 > 버전 10번 탭 > 개발자 모드(Developer Mode for Data Read)를 먼저 켜야 합니다.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CalendarSyncSection(
+    model: AppModel,
+    calGranted: Boolean,
+    onRequestPerm: () -> Unit,
+) {
+    val ctx = model.activity
+    val cfg = model.cfg
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(cfg.calendarSyncEnabled) }
+    var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var syncing by remember { mutableStateOf(false) }
+    var syncMsg by remember { mutableStateOf("") }
+    var lastAt by remember { mutableStateOf(cfg.calendarLastSyncAt) }
+    var lastSummary by remember { mutableStateOf(cfg.calendarLastSyncSummary) }
+
+    LaunchedEffect(calGranted) {
+        if (calGranted) {
+            val loaded = withContext(Dispatchers.IO) { CalendarSyncSource.listCalendars(ctx) }
+            calendars = loaded
+            selectedIds = loaded.filter { cfg.isCalendarSelected(it.id, it.visible) }.map { it.id }.toSet()
+        } else {
+            calendars = emptyList()
+            selectedIds = emptySet()
+        }
+    }
+
+    Section("캘린더 동기화 권한 & 연동 캘린더 선택") {
+        if (!calGranted) {
+            Text(
+                "삼성 공유 가족 캘린더와 대한민국 공휴일을 SecondBrain 월간 캘린더 위젯·웹에 자동 동기화합니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onRequestPerm) { Text("캘린더 읽기 권한 허용") }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("자동 동기화 (변경 감지 + 30분 주기)")
+                    val sub = if (lastSummary.isNotEmpty()) "$lastSummary · $lastAt" else "과거 7일 ~ 향후 90일 동기화"
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = enabled, onCheckedChange = { on ->
+                    enabled = on
+                    cfg.calendarSyncEnabled = on
+                    if (on && CollectorService.running) {
+                        ctx.startService(Intent(ctx, CollectorService::class.java).setAction(CollectorService.ACTION_SYNC_CALENDAR))
+                    }
+                })
+            }
+
+            if (calendars.isEmpty()) {
+                Text("기기에 등록된 캘린더가 없습니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                HorizontalDivider()
+                calendars.forEachIndexed { idx, cal ->
+                    if (idx > 0) HorizontalDivider()
+                    val checked = cal.id in selectedIds
+                    val dotColor = remember(cal.colorHex) {
+                        runCatching { Color(android.graphics.Color.parseColor(cal.colorHex)) }.getOrDefault(Color(0xFF64748B))
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = if (checked) selectedIds - cal.id else selectedIds + cal.id
+                                selectedIds = next
+                                cfg.calendarSelectedIds = next
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(12.dp).clip(CircleShape).background(dotColor))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            val badge = when {
+                                cal.isFamily -> " [가족·공유]"
+                                cal.isHoliday -> " [공휴일]"
+                                else -> ""
+                            }
+                            Text(cal.displayName + badge, style = MaterialTheme.typography.bodyMedium)
+                            val accLine = listOf(cal.accountName, cal.accountType).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (accLine.isNotEmpty()) {
+                                Text(accLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                val next = if (on) selectedIds + cal.id else selectedIds - cal.id
+                                selectedIds = next
+                                cfg.calendarSelectedIds = next
+                            },
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !syncing && cfg.usesApi && selectedIds.isNotEmpty(),
+                    onClick = {
+                        syncing = true
+                        syncMsg = "동기화 중…"
+                        scope.launch {
+                            try {
+                                val res = CalendarSyncSource.syncOnce(ctx, cfg)
+                                lastAt = cfg.calendarLastSyncAt
+                                lastSummary = cfg.calendarLastSyncSummary
+                                syncMsg = "동기화 완료: 캘린더 ${res.calendarCount}개 · 일정 ${res.eventCount}건"
+                            } catch (e: Exception) {
+                                syncMsg = "동기화 실패: ${e.message}"
+                            } finally {
+                                syncing = false
+                            }
+                        }
+                    },
+                ) { Text(if (syncing) "동기화 중…" else "지금 동기화") }
+                OutlinedButton(
+                    enabled = !syncing,
+                    onClick = {
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) { CalendarSyncSource.listCalendars(ctx) }
+                            calendars = loaded
+                            selectedIds = loaded.filter { cfg.isCalendarSelected(it.id, it.visible) }.map { it.id }.toSet()
+                            syncMsg = "캘린더 목록 ${loaded.size}개 갱신"
+                        }
+                    },
+                ) { Text("목록 새로고침") }
+            }
+            if (!cfg.usesApi) {
+                Text("캘린더 동기화는 SecondBrain API 모드에서 동작합니다(연결 탭 설정).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (syncMsg.isNotEmpty()) {
+                Text(syncMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
     }
 }
 

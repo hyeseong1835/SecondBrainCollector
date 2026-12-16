@@ -42,6 +42,25 @@ class Config(context: Context) {
     /** 통화 녹음(/sdcard/Recordings/Call) 서버 자동 업로드 여부. 통화 녹음은 폰에서 자동 삭제하지 않는다. */
     var callRecordingUpload: Boolean get() = prefs.getBoolean("call_recording_upload", true); set(v) = prefs.edit().putBoolean("call_recording_upload", v).apply()
 
+    /** 삼성 공유 가족 캘린더·기기 캘린더 자동 동기화 여부(READ_CALENDAR 권한 허용 시 동작). */
+    var calendarSyncEnabled: Boolean get() = prefs.getBoolean("calendar_sync_enabled", true); set(v) = prefs.edit().putBoolean("calendar_sync_enabled", v).apply()
+    /** 사용자가 캘린더 선택을 한 번 이상 저장했는지. false면 표시 중인(VISIBLE) 모든 캘린더를 기본 동기화한다. */
+    var calendarSelectionConfigured: Boolean get() = prefs.getBoolean("calendar_sel_configured", false); set(v) = prefs.edit().putBoolean("calendar_sel_configured", v).apply()
+    var calendarSelectedIds: Set<Long>
+        get() = (prefs.getString("calendar_selected_ids", "") ?: "")
+            .split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+        set(v) {
+            prefs.edit()
+                .putBoolean("calendar_sel_configured", true)
+                .putString("calendar_selected_ids", v.sorted().joinToString(","))
+                .apply()
+        }
+    fun isCalendarSelected(calendarId: Long, visible: Boolean): Boolean =
+        if (!calendarSelectionConfigured) visible else calendarId in calendarSelectedIds
+
+    var calendarLastSyncAt: String get() = prefs.getString("calendar_last_sync_at", "") ?: ""; set(v) = prefs.edit().putString("calendar_last_sync_at", v).apply()
+    var calendarLastSyncSummary: String get() = prefs.getString("calendar_last_sync_summary", "") ?: ""; set(v) = prefs.edit().putString("calendar_last_sync_summary", v).apply()
+
     val user get() = "lifelog_device_$device" + if (tenant.isEmpty()) "" else ".$tenant"
     val isComplete get() = device.isNotEmpty() && (if (usesApi) apiKey.isNotEmpty() else host.isNotEmpty() && password.isNotEmpty())
 

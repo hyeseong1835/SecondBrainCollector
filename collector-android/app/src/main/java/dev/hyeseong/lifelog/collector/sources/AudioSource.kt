@@ -39,21 +39,38 @@ import kotlin.math.sqrt
  *
  * 마이크 포그라운드 서비스 권한(RECORD_AUDIO)이 있어야 한다. Android 14+는 부팅 직후(앱을 열기 전) 마이크 서비스를 시작할 수 없어 소리가 0으로 들어온다.
  */
-class AudioSource(private val context: Context) : EventSource {
+class AudioSource(
+    private val context: Context,
+    private val onSegmentClosed: () -> Unit = {},
+) : EventSource {
     override val id = "audio"
 
     companion object {
         const val RATE = 16_000
-        const val FRAME = RATE / 20            // 50ms
+        const val FRAME = RATE / 20                 // 50ms
         const val START_DB = 10.0
         const val KEEP_DB = 6.0
-        const val START_FRAMES = 4             // 200ms
-        const val STOP_FRAMES = 100            // 5초
-        const val PREROLL_FRAMES = 20          // 1초
-        const val MAX_FRAMES = 20 * 60 * 30    // 30분이면 나눈다
+        const val START_FRAMES = 4                  // 200ms
+        const val STOP_FRAMES = 100                 // 5초
+        const val PREROLL_FRAMES = 20               // 1초
+        const val SOFT_SPLIT_FRAMES = 20 * 60 * 4   // 4분 이후 무음 경계에서 자연 분할
+        const val SPLIT_SILENCE_FRAMES = 16         // 800ms(16×50ms) 조용하면 분할
+        const val HARD_MAX_FRAMES = 20 * 60 * 6     // 6분 하드 상한
+        const val MAX_FRAMES = HARD_MAX_FRAMES      // 하위 호환 상수
         const val CODEC = "aac-lc 32kbps 16kHz mono"
         @Volatile var stateText: String = "대기"
         fun dir(context: Context) = File(context.getExternalFilesDir(null), "recordings")
+
+        /**
+         * 녹음 세그먼트 종료·분할 판정:
+         * 1) 일반 무음 종료: quietFrames >= STOP_FRAMES(5초)
+         * 2) 스마트 무음 경계 분할: segmentFrames >= SOFT_SPLIT_FRAMES(4분) && quietFrames >= SPLIT_SILENCE_FRAMES(800ms)
+         * 3) 하드 상한 분할: segmentFrames >= HARD_MAX_FRAMES(6분)
+         */
+        internal fun shouldCloseSegment(segmentFrames: Int, quietFrames: Int): Boolean =
+            quietFrames >= STOP_FRAMES ||
+                (segmentFrames >= SOFT_SPLIT_FRAMES && quietFrames >= SPLIT_SILENCE_FRAMES) ||
+                segmentFrames >= HARD_MAX_FRAMES
 
         /** AudioDeviceInfo.TYPE_* 상수 이름(읽기 쉽게 같이 남긴다. 모르는 값은 TYPE_숫자). */
         fun typeName(type: Int): String = when (type) {
@@ -170,14 +187,20 @@ class AudioSource(private val context: Context) : EventSource {
                 } else {
                     s.write(buf, db)
                     quiet = if (db < floor + KEEP_DB) quiet + 1 else 0
-                    if (quiet >= STOP_FRAMES || s.frames >= MAX_FRAMES) {
+                    if (shouldCloseSegment(s.frames, quiet)) {
                         emit(s.finish(Instant.now(), floor))
+                        runCatching { onSegmentClosed() }
                         seg = null; quiet = 0
                     }
                 }
             }
         } finally {
-            seg?.let { runCatching { emit(it.finish(Instant.now(), floor)) } }
+            seg?.let {
+                runCatching {
+                    emit(it.finish(Instant.now(), floor))
+                    onSegmentClosed()
+                }
+            }
             runCatching { rec.removeOnRoutingChangedListener(onRoute) }
             runCatching { rec.stop() }; rec.release()
         }
