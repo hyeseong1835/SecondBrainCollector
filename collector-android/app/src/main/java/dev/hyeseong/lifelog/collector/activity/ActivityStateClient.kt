@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.time.OffsetDateTime
 
 data class ActivityButton(
     val id: String,
@@ -31,6 +32,8 @@ data class ResolvedActivityState(
     val delayedMinutes: Int,
     val buttons: List<ActivityButton>,
     val undoableUntil: String?,
+    val startedAt: String? = null,
+    val plannedEndAt: String? = null,
 )
 
 data class ActivityActionResponse(
@@ -97,6 +100,8 @@ object ActivityStateClient {
             delayedMinutes = o.optInt("delayedMinutes", 0),
             buttons = buttons,
             undoableUntil = if (o.isNull("undoableUntil")) null else o.optString("undoableUntil").ifBlank { null },
+            startedAt = if (o.isNull("startedAt")) null else o.optString("startedAt").ifBlank { null },
+            plannedEndAt = if (o.isNull("plannedEndAt")) null else o.optString("plannedEndAt").ifBlank { null },
         )
     }
 
@@ -128,6 +133,8 @@ object ActivityStateClient {
             .put("delayedMinutes", state.delayedMinutes)
             .put("buttons", btns)
             .put("undoableUntil", state.undoableUntil)
+            .put("startedAt", state.startedAt)
+            .put("plannedEndAt", state.plannedEndAt)
             .toString()
     }
 
@@ -160,13 +167,45 @@ object ActivityStateClient {
         return if (chip.length > 7) chip.take(7) else chip
     }
 
-    fun isUndoable(undoableUntil: String?, nowEpochMs: Long = System.currentTimeMillis()): Boolean {
-        if (undoableUntil.isNullOrBlank()) return false
+    fun parseInstantMs(iso: String?): Long? {
+        if (iso.isNullOrBlank()) return null
         return try {
-            Instant.parse(undoableUntil).toEpochMilli() > nowEpochMs
+            OffsetDateTime.parse(iso).toInstant().toEpochMilli()
         } catch (_: Exception) {
-            false
+            try {
+                Instant.parse(iso).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
         }
+    }
+
+    fun isUndoable(undoableUntil: String?, nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        val ms = parseInstantMs(undoableUntil) ?: return false
+        return ms > nowEpochMs
+    }
+
+    private val DIRECT_OPEN_BUTTON_IDS = setOf(
+        "wake_up",
+        "skip_sleep",
+        "cancel_sleep",
+        "adjust_plan",
+        "resume_from_meal",
+        "resume_focus",
+        "return_home",
+    )
+
+    /** 앱 화면(다음 행동 허브·AI 비서)을 열어야 하는 버튼: Android 12+ 트램폴린 차단을 피하기 위해 Activity PendingIntent로 실행한다 */
+    fun isDirectOpenAction(buttonId: String): Boolean {
+        val clean = buttonId.trim().lowercase()
+        return clean in DIRECT_OPEN_BUTTON_IDS || clean.startsWith("open_")
+    }
+
+    fun directOpenFallbackPage(buttonId: String): String? = when (val clean = buttonId.trim().lowercase()) {
+        "open_assistant", "skip_sleep", "cancel_sleep", "adjust_plan" -> "assistant"
+        "open_resume", "open_hub", "wake_up", "resume_from_meal", "resume_focus", "return_home" -> "resume"
+        "open_memo", "open_quick_memo" -> "memo-lines"
+        else -> if (clean.startsWith("open_")) clean.removePrefix("open_").ifBlank { "resume" } else null
     }
 
     private fun request(cfg: Config, method: String, path: String, jsonBody: String?): String? {

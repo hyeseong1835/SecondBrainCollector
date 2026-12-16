@@ -95,7 +95,9 @@ class ActivityStateClientTest {
               "buttons": [
                 { "id": "finish_focus", "label": "완료", "style": "primary", "requireUnlock": false }
               ],
-              "undoableUntil": null
+              "undoableUntil": null,
+              "startedAt": "2026-12-16T08:00:00+09:00",
+              "plannedEndAt": "2026-12-16T09:30:00+09:00"
             }
         """.trimIndent())
 
@@ -103,6 +105,12 @@ class ActivityStateClientTest {
         assertEquals(orig.stateId, parsed.stateId)
         assertEquals(orig.title, parsed.title)
         assertEquals(orig.buttons.size, parsed.buttons.size)
+        assertEquals("2026-12-16T09:30:00+09:00", parsed.plannedEndAt)
+        assertTrue((ActivityStateClient.parseInstantMs(parsed.plannedEndAt) ?: 0L) > 0L)
+        assertTrue(ActivityStateClient.isDirectOpenAction("wake_up"))
+        assertTrue(ActivityStateClient.isDirectOpenAction("adjust_plan"))
+        assertTrue(ActivityStateClient.isDirectOpenAction("open_resume"))
+        assertFalse(ActivityStateClient.isDirectOpenAction("delay_bedtime"))
 
         DismissBackoff.reset()
         assertEquals(1_200L, DismissBackoff.nextDelayMs(10_000L))

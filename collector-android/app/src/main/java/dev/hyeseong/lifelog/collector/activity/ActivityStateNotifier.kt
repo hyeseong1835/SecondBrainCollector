@@ -198,6 +198,16 @@ object ActivityStateNotifier {
             .setContentIntent(contentPi)
             .setDeleteIntent(deletePi)
 
+        val plannedEndMs = ActivityStateClient.parseInstantMs(state.plannedEndAt)
+        if (plannedEndMs != null) {
+            builder.setWhen(plannedEndMs)
+            builder.setShowWhen(true)
+            builder.setUsesChronometer(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setChronometerCountDown(true)
+            }
+        }
+
         val pct = state.progressPct?.toInt()?.coerceIn(0, 100)
         if (Build.VERSION.SDK_INT >= 36) {
             builder.addExtras(android.os.Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
@@ -218,29 +228,46 @@ object ActivityStateNotifier {
             }
         }
 
-        val actionButtons = state.buttons.take(3)
+        val canUndo = ActivityStateClient.isUndoable(state.undoableUntil)
+        val maxStateButtons = if (canUndo) 2 else 3
+        val actionButtons = state.buttons.take(maxStateButtons)
         var reqCode = 300
         for (btn in actionButtons) {
-            val intent = Intent(context, ActivityStateActionReceiver::class.java).apply {
-                action = ActivityStateActionReceiver.ACTION_EXEC_BUTTON
-                putExtra(ActivityStateActionReceiver.EXTRA_BUTTON_ID, btn.id)
+            val pi = if (ActivityStateClient.isDirectOpenAction(btn.id)) {
+                val actIntent = Intent(context, ActivityStateActionActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(ActivityStateActionReceiver.EXTRA_BUTTON_ID, btn.id)
+                }
+                PendingIntent.getActivity(
+                    context,
+                    reqCode++,
+                    actIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                val intent = Intent(context, ActivityStateActionReceiver::class.java).apply {
+                    action = ActivityStateActionReceiver.ACTION_EXEC_BUTTON
+                    putExtra(ActivityStateActionReceiver.EXTRA_BUTTON_ID, btn.id)
+                }
+                PendingIntent.getBroadcast(
+                    context,
+                    reqCode++,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
             }
-            val pi = PendingIntent.getBroadcast(
-                context,
-                reqCode++,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            val actionBuilder = Notification.Action.Builder(
+                null as Icon?,
+                btn.label,
+                pi,
             )
-            builder.addAction(
-                Notification.Action.Builder(
-                    null as Icon?,
-                    btn.label,
-                    pi,
-                ).build()
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                actionBuilder.setAuthenticationRequired(btn.requireUnlock)
+            }
+            builder.addAction(actionBuilder.build())
         }
 
-        if (ActivityStateClient.isUndoable(state.undoableUntil) && actionButtons.size < 3) {
+        if (canUndo) {
             val undoIntent = Intent(context, ActivityStateActionReceiver::class.java).apply {
                 action = ActivityStateActionReceiver.ACTION_UNDO
             }

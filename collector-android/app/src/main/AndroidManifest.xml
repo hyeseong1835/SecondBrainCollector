@@ -45,6 +45,7 @@
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <package android:name="dev.hyeseong.secondbrain" />
     </queries>
 
     <application
@@ -100,6 +101,13 @@
         <receiver
             android:name=".activity.ActivityStateActionReceiver"
             android:exported="false" />
+        <activity
+            android:name=".activity.ActivityStateActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Health Connect 권한 화면의 개인정보 안내 -->
         <activity android:name=".ui.PrivacyActivity" android:exported="true">
