@@ -9,12 +9,18 @@ import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.FileObserver
 import android.os.StatFs
 import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.sources.AudioSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,6 +45,10 @@ class NodeSync(
 ) {
     private val stateFile = File(context.filesDir, "blob_uploads.json")
     private val wakeCh = Channel<Unit>(Channel.CONFLATED)
+    private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val callWatchers = mutableListOf<FileObserver>()
+    @Volatile private var watchingCallDirs = false
+    @Volatile private var callWakeJob: Job? = null
 
     fun triggerNow() {
         wakeCh.trySend(Unit)
@@ -47,20 +57,80 @@ class NodeSync(
     suspend fun run() {
         if (!cfg.usesApi) return
         delay(5_000L) // 부팅 직후 부하 피하기
-        while (true) {
-            try {
-                sendLightweightHeartbeat()
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { log("하트비트 건너뜀: ${e.message}") }
+        try {
+            while (true) {
+                ensureCallRecordingWatchers()
+                try {
+                    sendLightweightHeartbeat()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { log("하트비트 건너뜀: ${e.message}") }
 
-            try {
-                syncRecordings()
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { log("녹음 업로드 오류: ${e.message}") }
+                try {
+                    syncRecordings()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { log("녹음 업로드 오류: ${e.message}") }
 
-            val intervalMs = cfg.nodeSyncIntervalMinutes.coerceAtLeast(1) * 60_000L
-            withTimeoutOrNull(intervalMs) { wakeCh.receive() }
+                val intervalMs = cfg.nodeSyncIntervalMinutes.coerceAtLeast(1) * 60_000L
+                withTimeoutOrNull(intervalMs) { wakeCh.receive() }
+            }
+        } finally {
+            stopCallRecordingWatchers()
         }
+    }
+
+    private fun ensureCallRecordingWatchers() {
+        if (!cfg.callRecordingUpload || !hasAudioReadPermission()) {
+            if (watchingCallDirs) stopCallRecordingWatchers()
+            return
+        }
+        if (watchingCallDirs) return
+        val callDirs = listOf(
+            File(Environment.getExternalStorageDirectory(), "Recordings/Call"),
+            File(Environment.getExternalStorageDirectory(), "Call"),
+        ).filter { it.isDirectory }
+        if (callDirs.isEmpty()) return
+
+        val exts = setOf("m4a", "mp3", "wav", "amr", "3gp", "ogg")
+        val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO
+        for (dir in callDirs) {
+            try {
+                val obs = object : FileObserver(dir, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path.isNullOrBlank()) return
+                        val lower = path.lowercase()
+                        if (lower.endsWith(".part") || lower.endsWith(".tmp")) return
+                        val ext = lower.substringAfterLast('.', "")
+                        if (ext !in exts) return
+                        scheduleCallRecordingSync(path)
+                    }
+                }
+                obs.startWatching()
+                callWatchers.add(obs)
+            } catch (e: Exception) {
+                log("통화 녹음 감시 등록 실패(${dir.path}): ${e.message}")
+            }
+        }
+        if (callWatchers.isNotEmpty()) {
+            watchingCallDirs = true
+            log("통화 녹음 실시간 감시 시작: ${callWatchers.size}개 폴더")
+        }
+    }
+
+    private fun scheduleCallRecordingSync(fileName: String) {
+        callWakeJob?.cancel()
+        callWakeJob = watcherScope.launch {
+            delay(11_000L) // 파일 flush 완료 및 10초 유예 경과 직후 바로 업로드
+            log("통화 녹음 생성 감지 → 즉시 업로드 깨움: $fileName")
+            triggerNow()
+        }
+    }
+
+    private fun stopCallRecordingWatchers() {
+        callWakeJob?.cancel()
+        callWakeJob = null
+        callWatchers.forEach { runCatching { it.stopWatching() } }
+        callWatchers.clear()
+        watchingCallDirs = false
     }
 
     private suspend fun sendLightweightHeartbeat() {
@@ -215,7 +285,7 @@ class NodeSync(
             val exts = setOf("m4a", "mp3", "wav", "amr", "3gp", "ogg")
             val callFiles = callDirs.flatMap { d ->
                 d.listFiles().orEmpty().filter { it.isFile && it.extension.lowercase() in exts }
-            }.filter { now - it.lastModified() >= minAgeMs }
+            }.filter { now - it.lastModified() >= 10_000L && it.length() > 0L }
                 .sortedByDescending { it.lastModified() }
 
             for (f in callFiles) {

@@ -16,6 +16,7 @@ public sealed class Host : IAsyncDisposable
     public SpanManager Spans { get; }
     public Dispatcher Dispatcher { get; }
     private readonly Uploader _uploader;
+    private readonly RecordingBlobUploader? _recUploader;
     private readonly List<JsPlugin> _plugins = new();
     private readonly Dictionary<string, Db.Install> _installs = new();
     private readonly Dictionary<string, TableMeta> _tables = new();
@@ -31,6 +32,7 @@ public sealed class Host : IAsyncDisposable
         Spans = new SpanManager(Queue, config.Device);
         Dispatcher = new Dispatcher(Log);
         _uploader = new Uploader(Queue, Db, t => _tables.GetValueOrDefault(t), Log);
+        _recUploader = config.UsesApi ? new RecordingBlobUploader(config, Log) : null;
     }
 
     public static string LogPath => Path.Combine(Config.Dir, "collector.log");
@@ -117,7 +119,17 @@ public sealed class Host : IAsyncDisposable
             var s = CreateSource(src);
             if (s is null) { Log($"모르는 소스: {src}"); continue; }
             _sources[src] = s;
-            s.Start(ev => Dispatcher.Post(() => { foreach (var p in _plugins) p.Deliver(src, ev); }));
+            s.Start(ev =>
+            {
+                Dispatcher.Post(() => { foreach (var p in _plugins) p.Deliver(src, ev); });
+                if (_recUploader is not null
+                    && src is "laptop_mic" or "discord_output" or "discord_bot"
+                    && ev.TryGetValue("file", out var fObj)
+                    && fObj is string rel && !string.IsNullOrWhiteSpace(rel))
+                {
+                    _recUploader.NotifySegment(src, rel, ev.GetValueOrDefault("sha256")?.ToString());
+                }
+            });
             Log($"소스 켬: {src}");
         }
 
@@ -126,6 +138,7 @@ public sealed class Host : IAsyncDisposable
         _timers.Add(new System.Threading.Timer(_ => _ = Db.TouchLastSeenAsync(Config.Device), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)));
 
         var upload = _uploader.RunAsync(_cts.Token);
+        var recUpload = _recUploader?.RunAsync(_cts.Token) ?? Task.CompletedTask;
         Status = $"수집 중 · 플러그인 {_plugins.Count}개 · 소스 {_sources.Count}개";
         Log("수집 중. Ctrl+C 또는 `secondbrain-collector stop`으로 끝냅니다.");
         try { await Task.Delay(Timeout.Infinite, stop); } catch (OperationCanceledException) { }
@@ -139,6 +152,8 @@ public sealed class Host : IAsyncDisposable
         await Task.WhenAny(FlushAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
         _cts.Cancel();
         try { await upload; } catch (OperationCanceledException) { }
+        try { await recUpload; } catch (OperationCanceledException) { }
+        _recUploader?.Dispose();
         Log($"종료. 큐 남은 건수 {Queue.Count()}");
     }
 

@@ -5,7 +5,8 @@ namespace LifeLog.Collector.Windows.Sources.Recording;
 /// discord_output(루프백)·laptop_mic(마이크)가 같이 쓴다(2026-11-11 DiscordOutputSource에서 뺌, 동작은 그대로).
 ///
 /// - 프레임마다 dBFS를 잰다. 소음 바닥은 조용하면 빨리 내려가고 시끄러우면 천천히 오른다.
-/// - 바닥+10dB가 200ms 이어지면 시작(앞 1초를 붙임), 바닥+6dB 아래가 5초 이어지면 끝, 30분이면 나눈다.
+/// - 바닥+10dB가 200ms 이어지면 시작(앞 1초를 붙임), 바닥+6dB 아래가 5초 이어지면 끝.
+/// - 긴 발화는 4분 경과 후 800ms 조용한 경계에서 자연 분할하고, 6분(하드 상한)에 분할한다.
 /// - 파일: <see cref="RecordingPaths"/> 아래 &lt;folder&gt;\yyyy-MM-dd\yyyyMMdd-HHmmss-xxxxxxxx.m4a(.part → 이름 바꿈, 지우지 않음).
 /// - 파일 하나가 끝날 때마다 { start, end, file, bytes, sha256, codec, duration_ms, mean_db, peak_db, floor_db }를 낸다.
 ///   <c>extra</c>가 있으면 그 열을 더한다(laptop_mic: 녹음에 쓴 입력 장치 input_device_*).
@@ -14,7 +15,15 @@ public sealed class Segmenter(string folder, string tag, Action<Dictionary<strin
 {
     public const int Frame = M4aWriter.Rate / 20;       // 50ms
     const double StartDb = 10, KeepDb = 6;
-    const int StartFrames = 4, StopFrames = 100, PrerollFrames = 20, MaxFrames = 20 * 60 * 30;
+    const int StartFrames = 4, StopFrames = 100, PrerollFrames = 20;
+    const int SoftSplitFrames = 20 * 60 * 4;            // 4분 이후 무음 경계에서 자연 분할
+    const int SplitSilenceFrames = 16;                  // 800ms(16×50ms) 조용하면 분할
+    const int HardMaxFrames = 20 * 60 * 6;              // 6분 하드 상한
+
+    public static bool ShouldCloseSegment(int segmentFrames, int quietFrames) =>
+        quietFrames >= StopFrames
+        || (segmentFrames >= SoftSplitFrames && quietFrames >= SplitSilenceFrames)
+        || segmentFrames >= HardMaxFrames;
 
     private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.Now;
     private readonly Queue<short[]> _preroll = new();
@@ -46,7 +55,7 @@ public sealed class Segmenter(string folder, string tag, Action<Dictionary<strin
         {
             _seg.Write(frame, db);
             _quiet = db < _floor + KeepDb ? _quiet + 1 : 0;
-            if (_quiet >= StopFrames || _seg.Frames >= MaxFrames) { Finish(); _quiet = 0; }
+            if (ShouldCloseSegment(_seg.Frames, _quiet)) { Finish(); _quiet = 0; }
         }
     }
 

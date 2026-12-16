@@ -124,6 +124,7 @@ class CollectorService : Service() {
         micDegraded = false
         try {
             ActivityStateNotifier.cancelStoppedAlert(this)
+            ActivityStateNotifier.cancelMicDegradedAlert(this)
             startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), type)
         }
         catch (e: Exception) {
@@ -131,6 +132,7 @@ class CollectorService : Service() {
             micDegraded = granted(android.Manifest.permission.RECORD_AUDIO)
             log(this, "포그라운드 종류 $type 거부, specialUse로 재시도(micDegraded=$micDegraded): ${e.message}")
             startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            if (micDegraded) ActivityStateNotifier.showMicDegradedAlert(this)
         }
         running = true
         startedAtIso = Instant.now().toString()
@@ -356,6 +358,7 @@ class CollectorService : Service() {
             cancel(ActivityStateNotifier.NOTIFICATION_ID)
             cancel(ActivityStateNotifier.LEGACY_NOTIFICATION_ID)
         }
+        ActivityStateNotifier.cancelMicDegradedAlert(this)
         ActivityStateNotifier.showStoppedAlert(this, "수집기가 중지되었습니다. 탭하거나 [수집 시작]을 누르세요.")
         super.onDestroy()
     }

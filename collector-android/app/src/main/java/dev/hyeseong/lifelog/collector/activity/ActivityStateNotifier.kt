@@ -25,6 +25,7 @@ object ActivityStateNotifier {
     const val NOTIFICATION_ID = 1
     const val LEGACY_NOTIFICATION_ID = 2
     const val STOPPED_NOTIFICATION_ID = 3
+    const val MIC_DEGRADED_NOTIFICATION_ID = 4
     const val FOCUS_NUDGE_NOTIFICATION_ID = 4001
     const val SHARE_BOARD_TAG = "share-board-signal"
     private const val SHARE_BOARD_NOTIFICATION_BASE_ID = 5000
@@ -246,6 +247,37 @@ object ActivityStateNotifier {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.cancel(STOPPED_NOTIFICATION_ID)
         nm.cancel(LEGACY_NOTIFICATION_ID)
+    }
+
+    fun showMicDegradedAlert(context: Context) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val openPi = PendingIntent.getActivity(
+            context,
+            403,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val msg = "백그라운드 재시작으로 마이크가 제한되었습니다. 탭해서 앱을 열면 즉시 녹음이 재개됩니다."
+        val notif = Notification.Builder(context, CHANNEL_ALERT)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("🎙️ 마이크 녹음이 대기 중입니다")
+            .setContentText(msg)
+            .setStyle(Notification.BigTextStyle().bigText(msg))
+            .setContentIntent(openPi)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(MIC_DEGRADED_NOTIFICATION_ID, notif)
+    }
+
+    fun cancelMicDegradedAlert(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(MIC_DEGRADED_NOTIFICATION_ID)
     }
 
     fun showFocusNudge(
