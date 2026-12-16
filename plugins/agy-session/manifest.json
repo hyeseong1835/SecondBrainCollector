@@ -1,0 +1,61 @@
+{
+  "type": "collector",
+  "id": "agy-session",
+  "version": "1.0.0",
+  "name": "Antigravity (AGY) 세션",
+  "min_host_version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "requires": [
+    {
+      "name": "Antigravity (AGY)",
+      "why": "~/.gemini/antigravity에 저장되는 conversation_summaries.db와 전사 기록을 읽는다",
+      "url": "https://antigravity.google",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ],
+  "runtimes": {
+    "js": "main.js"
+  },
+  "capabilities": [
+    {
+      "id": "event:agy_session",
+      "required": true
+    }
+  ],
+  "outputs": [
+    {
+      "name": "session",
+      "kind": "span",
+      "schema_version": 1,
+      "columns": {
+        "session_id": "text",
+        "title": "text",
+        "cwd": "text",
+        "project": "text",
+        "turns": "integer",
+        "files_changed": "integer",
+        "model": "text",
+        "summary": "text",
+        "input_tokens": "bigint",
+        "output_tokens": "bigint",
+        "cache_read_tokens": "bigint",
+        "subagent_count": "integer",
+        "brief_tasks": "text",
+        "candidate_tasks": "text",
+        "task_ids": "text",
+        "unlink_tasks": "text"
+      },
+      "label": "title",
+      "identity": [
+        "session_id"
+      ],
+      "index": [
+        "project"
+      ]
+    }
+  ]
+}
