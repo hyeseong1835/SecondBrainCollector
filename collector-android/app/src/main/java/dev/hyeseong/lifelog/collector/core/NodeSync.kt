@@ -12,6 +12,8 @@ import android.os.Environment
 import android.os.FileObserver
 import android.os.StatFs
 import dev.hyeseong.lifelog.collector.CollectorService
+import dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier
+import dev.hyeseong.lifelog.collector.activity.DeliveryPushStatus
 import dev.hyeseong.lifelog.collector.sources.AudioSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -184,33 +186,44 @@ class NodeSync(
         }
     }
 
-    private fun handlePendingCommands(nodeId: String, ackJson: String) {
-        val root = try { JSONObject(ackJson) } catch (_: Exception) { return }
-        val cmds = root.optJSONArray("pendingCommands") ?: return
-        var needRestart = false
-        for (i in 0 until cmds.length()) {
-            val c = cmds.optJSONObject(i) ?: continue
-            val id = c.optLong("id", 0L)
-            val kind = c.optString("kind", "")
-            if (id <= 0L || kind.isBlank()) continue
-            when (kind) {
-                "restart_collector" -> {
-                    ackCommand(nodeId, id, true, "수집기 재시작 실행")
-                    needRestart = true
-                }
-                "sync_now" -> {
-                    ackCommand(nodeId, id, true, "즉시 동기화 실행")
-                }
-                "update_app" -> {
-                    val targetApp = c.optJSONObject("payload")?.optString("app", "collector").orEmpty().ifBlank { "collector" }
-                    AppUpdater.handleUpdateCommand(context, cfg, nodeId, id, targetApp)
-                }
-                else -> {
-                    ackCommand(nodeId, id, false, "지원하지 않는 명령: $kind")
-                }
+    internal fun handlePendingCommands(nodeId: String, ackJson: String) {
+        processPendingCommands(
+            nodeId = nodeId,
+            ackJson = ackJson,
+            onAck = ::ackCommand,
+            onRestart = onRestart,
+            onUpdateApp = { id, targetApp -> AppUpdater.handleUpdateCommand(context, cfg, nodeId, id, targetApp) },
+            onAlarmSync = ::dispatchAlarmSync,
+            onDeliveryPush = ::dispatchDeliveryPush,
+        )
+    }
+
+    private fun dispatchAlarmSync(): Boolean = try {
+        context.sendBroadcast(buildAlarmSyncIntent())
+        log("알람 동기화 브로드캐스트 전송: ${ActivityStateNotifier.MOBILE_PACKAGE} ($ACTION_ALARM_SYNC)")
+        true
+    } catch (e: Exception) {
+        log("알람 동기화 브로드캐스트 실패: ${e.message}")
+        false
+    }
+
+    private fun dispatchDeliveryPush(commandId: Long, payloadObj: JSONObject?): DeliveryPushResult {
+        val parsed = ActivityStateNotifier.parseDeliveryPushPayload(payloadObj)
+        return when (ActivityStateNotifier.showDeliveryPush(context, parsed, commandId)) {
+            DeliveryPushStatus.SHOWN -> {
+                val tag = parsed.kind.ifBlank { parsed.page ?: "delivery" }
+                log("배달 푸시 알림 표시 완료: id=$commandId, kind=$tag, page=${parsed.page ?: "-"}")
+                DeliveryPushResult(ok = true, result = "배달 알림 표시 완료 ($tag)")
+            }
+            DeliveryPushStatus.PERMISSION_DENIED -> {
+                log("배달 푸시 알림 건너뜀(알림 권한 없음): id=$commandId")
+                DeliveryPushResult(ok = false, result = "알림 권한(POST_NOTIFICATIONS) 없음")
+            }
+            DeliveryPushStatus.FAILED -> {
+                log("배달 푸시 알림 표시 실패: id=$commandId")
+                DeliveryPushResult(ok = false, result = "배달 알림 표시 실패")
             }
         }
-        if (needRestart) onRestart()
     }
 
     private fun ackCommand(nodeId: String, commandId: Long, ok: Boolean, result: String) {
@@ -419,4 +432,81 @@ class NodeSync(
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    internal data class DeliveryPushResult(val ok: Boolean, val result: String)
+
+    companion object {
+        const val ACTION_ALARM_SYNC = "dev.hyeseong.secondbrain.ACTION_ALARM_SYNC"
+
+        fun buildAlarmSyncIntent(): Intent =
+            Intent(ACTION_ALARM_SYNC).apply {
+                setPackage(ActivityStateNotifier.MOBILE_PACKAGE)
+            }
+
+        internal fun optPayloadObject(cmd: JSONObject): JSONObject? {
+            cmd.optJSONObject("payload")?.let { return it }
+            if (cmd.isNull("payload")) return null
+            val raw = cmd.optString("payload", "").trim()
+            if (raw.startsWith("{")) {
+                return try { JSONObject(raw) } catch (_: Exception) { null }
+            }
+            return null
+        }
+
+        internal fun processPendingCommands(
+            nodeId: String,
+            ackJson: String,
+            onAck: (nodeId: String, commandId: Long, ok: Boolean, result: String) -> Unit,
+            onRestart: () -> Unit = {},
+            onUpdateApp: (commandId: Long, targetApp: String) -> Unit = { _, _ -> },
+            onAlarmSync: () -> Boolean = { false },
+            onDeliveryPush: (commandId: Long, payload: JSONObject?) -> DeliveryPushResult = { _, _ ->
+                DeliveryPushResult(ok = false, result = "배달 알림 처리기 없음")
+            },
+        ) {
+            val root = try { JSONObject(ackJson) } catch (_: Exception) { return }
+            val cmds = root.optJSONArray("pendingCommands") ?: return
+            var needRestart = false
+            for (i in 0 until cmds.length()) {
+                val c = cmds.optJSONObject(i) ?: continue
+                val id = c.optLong("id", 0L)
+                val kind = c.optString("kind", "")
+                if (id <= 0L || kind.isBlank()) continue
+                when (kind) {
+                    "restart_collector" -> {
+                        onAck(nodeId, id, true, "수집기 재시작 실행")
+                        needRestart = true
+                    }
+                    "sync_now" -> {
+                        onAck(nodeId, id, true, "즉시 동기화 실행")
+                    }
+                    "update_app" -> {
+                        val targetApp = optPayloadObject(c)?.optString("app", "collector").orEmpty().ifBlank { "collector" }
+                        onUpdateApp(id, targetApp)
+                    }
+                    "alarm_sync" -> {
+                        val sent = try { onAlarmSync() } catch (_: Exception) { false }
+                        if (sent) {
+                            onAck(nodeId, id, true, "알람 동기화 브로드캐스트 전송")
+                        } else {
+                            onAck(nodeId, id, false, "알람 동기화 브로드캐스트 실패")
+                        }
+                    }
+                    "delivery_push" -> {
+                        val payloadObj = optPayloadObject(c)
+                        val res = try {
+                            onDeliveryPush(id, payloadObj)
+                        } catch (e: Exception) {
+                            DeliveryPushResult(ok = false, result = "배달 알림 오류: ${e.message}")
+                        }
+                        onAck(nodeId, id, res.ok, res.result)
+                    }
+                    else -> {
+                        onAck(nodeId, id, false, "지원하지 않는 명령: $kind")
+                    }
+                }
+            }
+            if (needRestart) onRestart()
+        }
+    }
 }
