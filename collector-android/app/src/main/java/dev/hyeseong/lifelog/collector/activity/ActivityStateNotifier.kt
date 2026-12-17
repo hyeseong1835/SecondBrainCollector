@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,7 +12,23 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.ui.MainActivity
+import org.json.JSONObject
 import java.io.File
+
+data class DeliveryPushPayload(
+    val title: String,
+    val body: String,
+    val deepLink: String?,
+    val page: String?,
+    val vibrate: Boolean,
+    val kind: String,
+)
+
+enum class DeliveryPushStatus {
+    SHOWN,
+    PERMISSION_DENIED,
+    FAILED,
+}
 
 /**
  * 네이버 지도 대중교통 알림 스타일의 단일 상시 활동 상태 알림(ID=1, 포그라운드 서비스 겸용).
@@ -22,16 +39,21 @@ object ActivityStateNotifier {
     const val CHANNEL_ALERT = "collector_alert"
     const val CHANNEL_FOCUS_GUARD_WATCH_HAPTIC = "focus_guard_watch_haptic"
     const val CHANNEL_SHARE_BOARD = "share_board_signals"
+    const val CHANNEL_DELIVERY_PUSH = "delivery_push"
+    const val CHANNEL_DELIVERY_PUSH_QUIET = "delivery_push_quiet"
     const val NOTIFICATION_ID = 1
     const val LEGACY_NOTIFICATION_ID = 2
     const val STOPPED_NOTIFICATION_ID = 3
     const val MIC_DEGRADED_NOTIFICATION_ID = 4
     const val FOCUS_NUDGE_NOTIFICATION_ID = 4001
     const val SHARE_BOARD_TAG = "share-board-signal"
+    const val DELIVERY_PUSH_TAG = "delivery-push"
     private const val SHARE_BOARD_NOTIFICATION_BASE_ID = 5000
+    private const val DELIVERY_PUSH_NOTIFICATION_BASE_ID = 6000
     val WATCH_HAPTIC_VIBRATION_PATTERN = longArrayOf(0L, 120L)
     private const val FOCUS_NUDGE_TAG = "focus-guard-nudge"
-    private const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
+    const val MOBILE_PACKAGE = "dev.hyeseong.secondbrain"
+    const val OPEN_PAGE_ACTIVITY = "dev.hyeseong.secondbrain.widget.OpenPageActivity"
     private const val CACHE_FILE = "activity_state_cache.json"
     @Volatile private var lastDiagKey: String? = null
 
@@ -140,6 +162,33 @@ object ActivityStateNotifier {
                 ).apply {
                     description = "외부 공유 보드에서 보낸 호출과 빠른 답장 알림"
                     enableVibration(true)
+                    setShowBadge(true)
+                }
+            )
+        }
+        if (nm.getNotificationChannel(CHANNEL_DELIVERY_PUSH) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_DELIVERY_PUSH,
+                    "SecondBrain 리포트·배달 알림",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "리뷰 리포트, 브리핑 등 원격 배달 알림"
+                    enableVibration(true)
+                    setShowBadge(true)
+                }
+            )
+        }
+        if (nm.getNotificationChannel(CHANNEL_DELIVERY_PUSH_QUIET) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_DELIVERY_PUSH_QUIET,
+                    "SecondBrain 조용한 알림",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "진동·소리 없이 조용히 표시되는 원격 배달 알림"
+                    setSound(null, null)
+                    enableVibration(false)
                     setShowBadge(true)
                 }
             )
@@ -515,6 +564,138 @@ object ActivityStateNotifier {
         try {
             File(context.filesDir, CACHE_FILE).writeText(ActivityStateClient.toJson(state))
         } catch (_: Exception) {}
+    }
+
+    fun parseDeepLinkPage(deepLink: String?): String? {
+        val trimmed = deepLink?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val withoutQueryOrFragment = trimmed.substringBefore('?').substringBefore('#').trim()
+        if (withoutQueryOrFragment.isEmpty()) return null
+        val pathPart = if (withoutQueryOrFragment.contains("://")) {
+            val afterScheme = withoutQueryOrFragment.substringAfter("://")
+            if (afterScheme.startsWith("/")) {
+                afterScheme
+            } else {
+                val slashIdx = afterScheme.indexOf('/')
+                if (slashIdx < 0) {
+                    afterScheme
+                } else {
+                    val host = afterScheme.substring(0, slashIdx)
+                    val rest = afterScheme.substring(slashIdx + 1).trim('/')
+                    if (rest.isEmpty()) host
+                    else if (host.equals("open", ignoreCase = true) || host.contains('.')) rest
+                    else "$host/$rest"
+                }
+            }
+        } else {
+            withoutQueryOrFragment
+        }
+        return pathPart.trim('/').ifEmpty { null }
+    }
+
+    private fun optCleanString(obj: JSONObject?, key: String): String {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+        return obj.optString(key, "").trim()
+    }
+
+    private fun optBooleanFlex(obj: JSONObject?, key: String, default: Boolean): Boolean {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return default
+        return when (val v = obj.opt(key)) {
+            is Boolean -> v
+            is Number -> v.toInt() != 0
+            is String -> v.trim().lowercase() !in setOf("false", "0", "no", "off", "")
+            else -> default
+        }
+    }
+
+    fun parseDeliveryPushPayload(payload: JSONObject?): DeliveryPushPayload {
+        val title = optCleanString(payload, "title").ifBlank { "SecondBrain" }
+        val body = optCleanString(payload, "body")
+        val deepLink = optCleanString(payload, "deepLink").ifBlank { null }
+        val page = parseDeepLinkPage(deepLink)
+        val vibrate = optBooleanFlex(payload, "vibrate", default = true)
+        val kind = optCleanString(payload, "kind")
+        return DeliveryPushPayload(
+            title = title,
+            body = body,
+            deepLink = deepLink,
+            page = page,
+            vibrate = vibrate,
+            kind = kind,
+        )
+    }
+
+    fun selectDeliveryPushChannel(vibrate: Boolean): String =
+        if (vibrate) CHANNEL_DELIVERY_PUSH else CHANNEL_DELIVERY_PUSH_QUIET
+
+    fun buildDeliveryPushIntent(context: Context, page: String?, deepLink: String? = null): Intent {
+        val openPageIntent = Intent().apply {
+            component = ComponentName(MOBILE_PACKAGE, OPEN_PAGE_ACTIVITY)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (!page.isNullOrBlank()) putExtra("page", page)
+            if (!deepLink.isNullOrBlank()) putExtra("deepLink", deepLink)
+        }
+        val pm = runCatching { context.packageManager }.getOrNull()
+        val canOpenTarget = pm != null && runCatching { pm.resolveActivity(openPageIntent, 0) != null }.getOrDefault(false)
+        if (canOpenTarget) return openPageIntent
+
+        val launch = pm?.let { runCatching { it.getLaunchIntentForPackage(MOBILE_PACKAGE) }.getOrNull() }
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (!page.isNullOrBlank()) launch.putExtra("page", page)
+            if (!deepLink.isNullOrBlank()) launch.putExtra("deepLink", deepLink)
+            return launch
+        }
+
+        return Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+    }
+
+    fun showDeliveryPush(
+        context: Context,
+        payload: DeliveryPushPayload,
+        commandId: Long = 0L,
+    ): DeliveryPushStatus {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return DeliveryPushStatus.PERMISSION_DENIED
+        }
+        return try {
+            ensureChannel(context)
+            val nm = context.getSystemService(NotificationManager::class.java)
+                ?: return DeliveryPushStatus.FAILED
+            val slot = ((if (commandId > 0L) commandId else System.currentTimeMillis()) % 1000L).toInt()
+            val notifId = DELIVERY_PUSH_NOTIFICATION_BASE_ID + slot
+            val reqCode = 30_000 + notifId
+            val openPi = PendingIntent.getActivity(
+                context,
+                reqCode,
+                buildDeliveryPushIntent(context, payload.page, payload.deepLink),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val channelId = selectDeliveryPushChannel(payload.vibrate)
+            val builder = Notification.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(payload.title)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setContentIntent(openPi)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+            if (payload.body.isNotBlank()) {
+                builder.setContentText(payload.body)
+                builder.setStyle(Notification.BigTextStyle().bigText(payload.body))
+            }
+            nm.notify(DELIVERY_PUSH_TAG, notifId, builder.build())
+            DeliveryPushStatus.SHOWN
+        } catch (_: SecurityException) {
+            DeliveryPushStatus.PERMISSION_DENIED
+        } catch (e: Exception) {
+            CollectorService.log(context, "배달 푸시 알림 표시 실패: ${e.message}")
+            DeliveryPushStatus.FAILED
+        }
     }
 
     fun buildOpenPageIntent(context: Context, page: String, threadId: Long?): Intent {
