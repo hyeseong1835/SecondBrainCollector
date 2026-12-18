@@ -166,7 +166,7 @@ fun PluginDetailScreen(model: AppModel, row: AppModel.PluginRow, onBack: () -> U
             when (d.getString("type")) {
                 "number" -> raw.toDoubleOrNull()?.let { o.put(key, if (it % 1.0 == 0.0) it.toLong() else it) }
                 "boolean" -> o.put(key, raw == "true")
-                "list" -> o.put(key, JSONArray(raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }))
+                "list", "multiselect" -> o.put(key, JSONArray(raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }))
                 else -> if (raw.isNotEmpty()) o.put(key, raw)
             }
         }
@@ -200,9 +200,37 @@ fun PluginDetailScreen(model: AppModel, row: AppModel.PluginRow, onBack: () -> U
                     "boolean" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(label); Switch(values[key] == "true", { values[key] = it.toString() })
                     }
+                    "multiselect" -> if (d.optJSONArray("choices") != null) {
+                        // 켜고 끄는 스위치 목록. 빈 목록은 empty_means(all=전부, default=기본 구성)로 읽힌다
+                        val choices = d.getJSONArray("choices").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+                        val emptyMeans = d.optString("empty_means", "")
+                        val picked = values[key].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        d.optString("description", "").takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (emptyMeans == "all" || emptyMeans == "default") {
+                            val allOn = picked.isEmpty()
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (emptyMeans == "all") "전부 읽기 (새 지표도 자동)" else "기본 구성 쓰기")
+                                Switch(allOn, { values[key] = if (it) "" else choices.joinToString(", ") { c -> c.getString("value") } })
+                            }
+                        }
+                        var group = ""
+                        choices.forEach { c ->
+                            val v = c.getString("value"); val g = c.optString("group", "")
+                            if (g != group) { group = g; if (g.isNotEmpty()) Text(g, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(c.optString("label", v))
+                                Switch(picked.isEmpty() && emptyMeans.isNotEmpty() || v in picked, { on ->
+                                    val base = if (picked.isEmpty() && emptyMeans.isNotEmpty()) choices.map { x -> x.getString("value") }.toSet() else picked
+                                    values[key] = choices.map { x -> x.getString("value") }.filter { x -> if (x == v) on else x in base }.plus(base.filter { x -> choices.none { y -> y.getString("value") == x } }).joinToString(", ")
+                                }, enabled = !(picked.isEmpty() && emptyMeans.isNotEmpty()))
+                            }
+                        }
+                    } else OutlinedTextField(values[key].orEmpty(), { values[key] = it }, label = { Text(label + " (쉼표로 구분)") },
+                        modifier = Modifier.fillMaxWidth(), supportingText = { Text("기본값 ${d.opt("default") ?: "없음"}") })
                     "enum" -> {
                         Text(label)
-                        val opts = d.optJSONArray("values")?.let { a -> (0 until a.length()).map { a.get(it).toString() } }.orEmpty()
+                        val opts = (d.optJSONArray("options") ?: d.optJSONArray("values"))?.let { a -> (0 until a.length()).map { a.get(it).toString() } }.orEmpty()
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { opts.forEach { v -> FilterChip(selected = values[key] == v, onClick = { values[key] = v }, label = { Text(v) }) } }
                     }
                     else -> OutlinedTextField(values[key].orEmpty(), { values[key] = it }, label = { Text(label + if (type == "list") " (쉼표로 구분)" else "") },

@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "win-naver-cafe",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "네이버 카페 글 (Windows)",
   "min_host_version": 1,
   "platforms": [
@@ -66,7 +66,8 @@
         "https://cafe.naver.com/chungkanggame"
       ],
       "label": "읽을 카페",
-      "description": "한 줄에 하나: 카페 주소 [게시판ID,…]. 게시판을 안 적으면 전체 글. 예) https://cafe.naver.com/chungkanggame 62,112 · https://cafe.naver.com/f-e/cafes/22694512/menus/62 · chungkanggame"
+      "description": "한 줄에 하나: 카페 주소 [게시판ID,…]. 게시판을 안 적으면 전체 글. 예) https://cafe.naver.com/chungkanggame 62,112 · https://cafe.naver.com/f-e/cafes/22694512/menus/62 · chungkanggame",
+      "x-ui": "cafes"
     },
     {
       "key": "interval_min",

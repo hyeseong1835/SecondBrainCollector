@@ -8,12 +8,14 @@ const SHEALTH_DEFAULT = ["energy_score", "sleep_score", "sh_sleep", "sh_sleep_st
 // 삼성 헬스 시점 행의 숫자 extra(혈압 이완기·체지방 등)는 "지표.키" 시점으로 따로 남긴다. point 출력에는 extra 열이 없다.
 const EXTRA_UNIT = { diastolic: "mmHg", mean: "mmHg", pulse: "bpm", height: "cm", body_fat: "%", skeletal_muscle: "%", muscle_mass: "kg", body_fat_mass: "kg", fat_free_mass: "kg", skeletal_muscle_mass: "kg", total_body_water: "kg", bmi: "", bmr: "kcal" };
 const NAME = { steps_daily: "steps", distance_daily: "distance", active_kcal_daily: "active_kcal", total_kcal_daily: "total_kcal", floors_daily: "floors", resting_heart_rate_daily: "resting_heart_rate" };
+// 설정값은 배열이 정상이다. 옛 앱이 문자열(줄바꿈·쉼표)로 저장했어도 읽는다.
+const toList = v => Array.isArray(v) ? v : typeof v === "string" ? v.split(/[\n,]/).map(s => s.trim()).filter(Boolean) : [];
 export default {
   start(ctx) {
     let first = true;
     const run = () => {
       const to = ctx.now(); const from = new Date(to - 2 * 24 * 3600 * 1000);
-      const want = ctx.settings.metrics || [];
+      const want = toList(ctx.settings.metrics);
       const counts = [];
       for (const m of SPANS) {
         if (want.length && !want.includes(NAME[m] || m)) continue;
@@ -38,7 +40,7 @@ export default {
     const runSh = () => {
       if (!ctx.has("read:shealth")) return;
       const to = ctx.now(); const from = new Date(to - 2 * 24 * 3600 * 1000);
-      const list = Array.isArray(ctx.settings.shealth_metrics) && ctx.settings.shealth_metrics.length ? ctx.settings.shealth_metrics : SHEALTH_DEFAULT;
+      const custom = toList(ctx.settings.shealth_metrics); const list = custom.length ? custom : SHEALTH_DEFAULT;
       let n = 0;
       for (const m of list) {
         let rows; try { rows = ctx.read("shealth", { metric: m, from: from.toISOString(), to: to.toISOString() }); } catch (e) { ctx.log("warn", "shealth " + m + ": " + e.message); continue; }
