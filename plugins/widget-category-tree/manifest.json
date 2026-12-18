@@ -1,7 +1,7 @@
 {
   "type": "renderer",
   "id": "widget-category-tree",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "분류 트리",
   "min_host_version": 1,
   "platforms": [
@@ -20,9 +20,11 @@
   "settings": [
     {
       "key": "devices",
-      "type": "list",
+      "type": "multiselect",
       "default": [],
-      "label": "포함할 기기 (비우면 전부)"
+      "label": "포함할 기기 (비우면 전부)",
+      "choices_from": "devices",
+      "allow_custom": true
     },
     {
       "key": "percent",

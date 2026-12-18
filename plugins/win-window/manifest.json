@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "win-window",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "포커스 창",
   "min_host_version": 1,
   "platforms": [
@@ -38,9 +38,10 @@
   "privacy": [
     {
       "key": "mask_title_apps",
-      "type": "list",
+      "type": "multiselect",
       "default": [],
-      "label": "제목을 가릴 앱"
+      "label": "제목을 가릴 앱",
+      "allow_custom": true
     }
   ]
 }

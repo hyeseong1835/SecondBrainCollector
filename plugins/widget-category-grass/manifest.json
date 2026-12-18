@@ -1,7 +1,7 @@
 {
   "type": "renderer",
   "id": "widget-category-grass",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "분류 잔디",
   "min_host_version": 1,
   "platforms": [
@@ -20,15 +20,18 @@
   "settings": [
     {
       "key": "categories",
-      "type": "list",
+      "type": "multiselect",
       "default": [],
-      "label": "대상 분류 (비우면 미분류를 뺀 전부. 상위 이름은 하위를 포함)"
+      "label": "대상 분류 (비우면 미분류를 뺀 전부. 상위 이름은 하위를 포함)",
+      "allow_custom": true
     },
     {
       "key": "devices",
-      "type": "list",
+      "type": "multiselect",
       "default": [],
-      "label": "포함할 기기 (비우면 전부)"
+      "label": "포함할 기기 (비우면 전부)",
+      "choices_from": "devices",
+      "allow_custom": true
     },
     {
       "key": "days",
@@ -39,20 +42,33 @@
     {
       "key": "colors",
       "type": "list",
-      "default": ["0:transparent", "0.25:#0e4429", "1:#006d32", "3:#26a641", "6:#39d353"],
+      "default": [
+        "0:transparent",
+        "0.25:#0e4429",
+        "1:#006d32",
+        "3:#26a641",
+        "6:#39d353"
+      ],
       "label": "색 단계 (시간:색. 사이는 보간. 색은 #rgb·#rrggbbaa·rgb()·rgba()·hsl()·이름·transparent)"
     },
     {
       "key": "interpolation",
       "type": "enum",
-      "options": ["oklab", "rgb", "step"],
+      "options": [
+        "oklab",
+        "rgb",
+        "step"
+      ],
       "default": "oklab",
       "label": "보간 (oklab: 눈에 자연스럽게, rgb: 단순 섞기, step: 단계별로 끊기)"
     },
     {
       "key": "week_start",
       "type": "enum",
-      "options": ["월", "일"],
+      "options": [
+        "월",
+        "일"
+      ],
       "default": "월",
       "label": "한 주의 시작"
     },
