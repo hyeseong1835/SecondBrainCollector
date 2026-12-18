@@ -241,6 +241,7 @@ static class Cli
             var hint = Config.MissingHint();
             Host.AppendLog("설정 없음 · " + hint + " 트레이에서 기다린다(30초마다·'다시 시도' 때 다시 읽음)");
             status = "설정 없음 · 메뉴에서 '설정 폴더 열기'";
+            WriteProblemReport("nosetup", status, hint, 0);
             trayIcon?.ShowProblem("SecondBrain 수집기: 설정 없음", hint);
             while (cfg is null && !stop.IsCancellationRequested)
             {
@@ -276,6 +277,7 @@ static class Cli
                 if (DateTime.UtcNow - startedAt > TimeSpan.FromMinutes(10)) failures = 0;
                 var wait = RetryDelay(failures++);
                 status = $"오류 · {wait.TotalSeconds:F0}초 뒤 다시: {e.Message}";
+                WriteProblemReport("error", status, e.GetBaseException().Message, failures);
                 Host.AppendLog($"수집 실패: {e.GetBaseException().Message}. {wait.TotalSeconds:F0}초 뒤 다시 시도");
                 try { await Task.Delay(wait, round.Token); } catch (OperationCanceledException) { }
             }
@@ -283,6 +285,24 @@ static class Cli
             if (!stop.IsCancellationRequested) { Console.WriteLine("플러그인 다시 읽기"); cfg = Config.Load() ?? cfg; }
         }
         return 0;
+    }
+
+    static readonly DateTimeOffset ProcessStart = DateTimeOffset.UtcNow;
+
+    /// <summary>호스트가 못 떠 있을 때(설정 없음·시작 실패)도 데스크톱이 읽을 보고 파일을 남긴다(collector-report.json).</summary>
+    static void WriteProblemReport(string phase, string status, string error, int failures)
+    {
+        try
+        {
+            CollectorReportFile.Write(new CollectorSnapshot
+            {
+                Phase = phase, Status = status, Error = error, HostFailures = failures,
+                Pid = Environment.ProcessId, StartedAt = ProcessStart,
+                Version = typeof(Cli).Assembly.GetName().Version?.ToString(3),
+                Log = [new ReportLogLine(DateTimeOffset.UtcNow, "err", error)],
+            });
+        }
+        catch (Exception) { }
     }
 
     /// <summary>호스트 재시도 간격: 15초, 30초, 1분, 2분, 4분, 이후 5분.</summary>

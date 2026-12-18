@@ -39,7 +39,32 @@ public sealed class Host : IAsyncDisposable
     private static readonly object LogLock = new();
     public string Status { get; private set; } = "시작 중";
 
-    public void Log(string msg) => AppendLog(msg);
+    public void Log(string msg) { AppendLog(msg); _reportLog.Add(ReportLog.GuessLevel(msg), msg); }
+
+    // ---- 역할 보고(하트비트 meta.reports["collector"]): 데스크톱이 collector-report.json을 읽어 보낸다 ----
+    private readonly ReportLog _reportLog = new();
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
+    private volatile string _phase = "starting";
+    /// <summary>Program의 재시도 루프가 센 호스트 실패 횟수(보고에 연속 실패로 실린다)</summary>
+    public int HostFailures { get; set; }
+
+    public CollectorSnapshot Snapshot() => new()
+    {
+        Phase = _phase, Status = Status, Pid = Environment.ProcessId, StartedAt = _startedAt,
+        Version = typeof(Host).Assembly.GetName().Version?.ToString(3), Device = Config.Device, Api = Config.UsesApi,
+        QueueCount = Queue.Count(), LastUploadAt = _uploader.LastUploadAt, UploadFailures = _uploader.Failures,
+        UploadError = _uploader.LastError?.Message, SourceCount = _sources.Count, HostFailures = HostFailures,
+        Plugins = _installs.Select(kv =>
+        {
+            var p = _plugins.FirstOrDefault(x => x.Manifest.Id == kv.Key);
+            var disabled = p?.Disabled == true;
+            return new PluginState(kv.Key, kv.Value.InstalledVersion.ToString(), kv.Value.Enabled && !disabled, p is not null && !disabled, disabled,
+                p?.Failures ?? 0, p?.LastError, p?.LastErrorAt);
+        }).OrderBy(x => x.Id).ToList(),
+        Log = _reportLog.Snapshot(),
+    };
+
+    private void WriteReport() { try { CollectorReportFile.Write(Snapshot()); } catch (Exception e) { AppendLog("보고 파일 쓰기 실패: " + e.Message); } }
 
     /// <summary>
     /// collector.log에 한 줄. 호스트가 없을 때(시작 실패·처리되지 않은 예외)도 쓴다.
@@ -70,6 +95,7 @@ public sealed class Host : IAsyncDisposable
         await Db.SyncClockAsync();
         Log($"DB 연결. 시계 보정 {Db.ClockOffset.TotalMilliseconds:F0}ms, 큐 대기 {Queue.Count()}건");
         await Db.TouchLastSeenAsync(Config.Device);
+        WriteReport();   // 시작 중
 
         // 플러그인 등록·로드
         if (Directory.Exists(Config.PluginsDir))
@@ -140,10 +166,15 @@ public sealed class Host : IAsyncDisposable
         var upload = _uploader.RunAsync(_cts.Token);
         var recUpload = _recUploader?.RunAsync(_cts.Token) ?? Task.CompletedTask;
         Status = $"수집 중 · 플러그인 {_plugins.Count}개 · 소스 {_sources.Count}개";
+        _phase = "running";
+        WriteReport();
+        _timers.Add(new System.Threading.Timer(_ => WriteReport(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15)));
         Log("수집 중. Ctrl+C 또는 `secondbrain-collector stop`으로 끝냅니다.");
         try { await Task.Delay(Timeout.Infinite, stop); } catch (OperationCanceledException) { }
 
         Status = "종료 중";
+        _phase = "stopping";
+        WriteReport();
         Log("종료 중...");
         foreach (var s in _sources.Values) s.Dispose();
         Dispatcher.Invoke(() => { foreach (var p in _plugins) p.Stop(); Spans.CloseAll(Now()); });

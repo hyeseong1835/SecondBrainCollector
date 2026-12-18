@@ -22,6 +22,10 @@ public sealed class JsPlugin
     private int _failures;
     private int _generation;   // Stop마다 올린다. 멈춘 뒤 도착한 http 응답은 버린다
     public bool Disabled { get; private set; }
+    /// <summary>역할 보고용: 지금 연속 실패 횟수와 마지막 핸들러 오류</summary>
+    public int Failures => _failures;
+    public string? LastError { get; private set; }
+    public DateTimeOffset? LastErrorAt { get; private set; }
     public IEnumerable<string> SubscribedSources => _handlers.Keys;
 
     public JsPlugin(Manifest m, string dir, Host host)
@@ -78,6 +82,7 @@ public sealed class JsPlugin
         catch (Exception e)
         {
             _failures++;
+            LastError = e.Message; LastErrorAt = DateTimeOffset.UtcNow;
             _host.Log($"[{Manifest.Id}] 핸들러 실패 {_failures}회: {e.Message}");
             if (_failures >= 5 && !Disabled)
             {
