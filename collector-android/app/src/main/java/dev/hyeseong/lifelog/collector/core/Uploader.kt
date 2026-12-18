@@ -32,11 +32,13 @@ class Uploader(private val q: Queue, private val db: Db, private val meta: (Stri
                     i = j
                 }
                 lastError = null
+                NodeReportState.uploadOk(sent)
                 backoff = 5_000L
                 log("전송 " + sent.entries.joinToString(", ") { "${it.key} ${it.value}" })
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 lastError = e.message
+                NodeReportState.uploadFailed(e.message)
                 log("전송 실패, ${backoff / 1000}초 뒤 재시도: ${e.message}")
                 delay(backoff)
                 backoff = minOf(backoff * 2, 120_000L)
