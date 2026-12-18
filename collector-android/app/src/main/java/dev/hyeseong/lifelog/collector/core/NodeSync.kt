@@ -156,6 +156,8 @@ class NodeSync(
             val meta = CollectorService.snapshotMeta(context)
             val fcmToken = CollectorFcm.getToken(context)
             if (!fcmToken.isNullOrBlank()) meta.put("fcmToken", fcmToken)
+            runCatching { NodeReport.attach(meta, "mobile", NodeReport.buildMobile(collectMobileInput(batPct, charging))) }
+                .onFailure { log("mobile 보고 만들기 실패: ${it.message}") }
             put("meta", meta)
         }
 
@@ -184,6 +186,36 @@ class NodeSync(
         if (!respText.isNullOrBlank()) {
             handlePendingCommands(nodeId, respText)
         }
+    }
+
+    /** 폰에서 읽을 수 있는 값을 모아 mobile 보고 재료로 만든다. 읽기 실패는 해당 항목을 "해당 없음"으로 둔다. */
+    private fun collectMobileInput(batPct: Double?, charging: Boolean?): NodeReport.MobileInput {
+        val hcTotal = dev.hyeseong.lifelog.collector.sources.HealthSource.PERMISSIONS.size
+        val hcGranted: Int? = try {
+            if (dev.hyeseong.lifelog.collector.sources.HealthSource.available(context)) {
+                kotlinx.coroutines.runBlocking {
+                    androidx.health.connect.client.HealthConnectClient.getOrCreate(context).permissionController.getGrantedPermissions()
+                }.count { it in dev.hyeseong.lifelog.collector.sources.HealthSource.PERMISSIONS }
+            } else null
+        } catch (_: Throwable) { null }
+        val notifOk = Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val batOk = try {
+            (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(context.packageName)
+        } catch (_: Throwable) { true }
+        val meta = CollectorService.snapshotMeta(context).optJSONObject("collector")
+        return NodeReport.MobileInput(
+            appVersion = meta?.optString("appVersion").orEmpty(),
+            batteryPct = batPct, charging = charging,
+            collectorRunning = CollectorService.running, collectorStatus = CollectorService.status,
+            queuePending = meta?.optLong("queuePending") ?: 0L,
+            uploadFailures = NodeReportState.uploadFailures, uploadError = NodeReportState.uploadError,
+            lastUploadOkAt = NodeReportState.lastUploadOkAt, lastUploadAt = NodeReportState.lastUploadAt,
+            lastHealthSyncAt = NodeReportState.lastHealthSyncAt, lastHealthRows = NodeReportState.lastHealthRows,
+            healthGranted = hcGranted, healthTotal = hcTotal,
+            notificationOk = notifOk, batteryOptimizationIgnored = batOk,
+            log = NodeReportState.recentLog(),
+        )
     }
 
     internal fun handlePendingCommands(nodeId: String, ackJson: String) {

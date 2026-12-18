@@ -70,6 +70,7 @@ class CollectorService : Service() {
         fun log(ctx: android.content.Context, msg: String) {
             val line = "${java.time.LocalDateTime.now().withNano(0)} $msg\n"
             android.util.Log.i("LifeLog", msg)
+            dev.hyeseong.lifelog.collector.core.NodeReportState.addLog(msg, if (msg.contains("실패") || msg.contains("오류")) "warn" else "info")
             try { Config.logFile(ctx).appendText(line) } catch (_: Exception) {}
         }
     }
