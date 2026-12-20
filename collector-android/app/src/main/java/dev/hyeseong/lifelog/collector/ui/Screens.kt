@@ -86,6 +86,7 @@ fun StatusScreen(model: AppModel) {
             if (!model.cfg.isComplete) Text("연결 탭에서 API(또는 DB) 접속을 먼저 설정하세요.", color = MaterialTheme.colorScheme.error)
             Text("켜 두면 부팅 뒤에도 자동으로 시작합니다. 중지하면 자동 시작도 꺼집니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        UpdateSection()
         Section("플러그인") {
             if (model.plugins.isEmpty()) Text("없음") else model.plugins.forEach { r ->
                 val inst = r.install
@@ -553,6 +554,49 @@ fun ConnectionScreen(model: AppModel) {
             }, enabled = !model.busy) { Text("저장하고 연결 확인") }
             Text("접속 사용자: ${cfg.user}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("비밀번호는 노트북에서 reset_device_password로 받아 붙여 넣습니다. Keystore로 암호화되어 이 폰에만 남습니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ---------- 앱 업데이트 ----------
+
+@Composable
+private fun UpdateSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val m = dev.hyeseong.lifelog.collector.core.UpdateModel
+    val phase = m.phase
+    val latest = m.latest
+    Section("앱 업데이트") {
+        KeyValue("현재 버전", "${m.installedName} (${m.installedCode})")
+        KeyValue("최신 버전", when {
+            latest == null -> "-"
+            m.hasNew -> "${latest.versionName} (${latest.versionCode}) · 새 버전"
+            else -> "${latest.versionName} (${latest.versionCode}) · 최신"
+        })
+        KeyValue("마지막 확인", if (m.lastCheckAt == 0L) "-" else java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.KOREA).format(java.util.Date(m.lastCheckAt)))
+        when (phase) {
+            dev.hyeseong.lifelog.collector.core.UpdatePhase.Downloading -> {
+                Text("다운로드 중 ${(m.progress * 100).toInt()}% · 완료 후 SHA-256 검증")
+                LinearProgressIndicator(progress = { m.progress }, modifier = Modifier.fillMaxWidth())
+            }
+            dev.hyeseong.lifelog.collector.core.UpdatePhase.NeedPermission -> {
+                Text("설치 권한 필요", color = MaterialTheme.colorScheme.error)
+                Text("출처를 알 수 없는 앱 설치를 이 앱에 허용해야 합니다. 허용 후 돌아오면 설치가 이어집니다.", style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { m.openInstallPermission(ctx) }) { Text("설정 열기") }
+            }
+            dev.hyeseong.lifelog.collector.core.UpdatePhase.BadHash -> Text("무결성 검증 실패. SHA-256 불일치로 파일을 삭제했고 설치하지 않았습니다.", color = MaterialTheme.colorScheme.error)
+            dev.hyeseong.lifelog.collector.core.UpdatePhase.Installing -> Text("설치 화면 열림")
+            dev.hyeseong.lifelog.collector.core.UpdatePhase.Error -> Text(m.error, color = MaterialTheme.colorScheme.error)
+            else -> {}
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { m.check(ctx) } }, enabled = !m.busy) {
+                Text(if (phase == dev.hyeseong.lifelog.collector.core.UpdatePhase.Checking) "확인 중" else "업데이트 확인")
+            }
+            Button(onClick = { scope.launch(Dispatchers.IO) { m.install(ctx) } }, enabled = m.hasNew && !m.busy) {
+                Text(if (phase == dev.hyeseong.lifelog.collector.core.UpdatePhase.BadHash) "다시 다운로드" else "설치")
+            }
         }
     }
 }

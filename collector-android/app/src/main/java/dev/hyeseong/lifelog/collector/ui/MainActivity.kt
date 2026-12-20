@@ -60,6 +60,12 @@ class MainActivity : ComponentActivity() {
         setContent { MaterialTheme(colorScheme = CollectorDarkScheme) { App(this) } }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 알림과 별개로 새 버전을 확인한다(6시간 간격). 새 버전이면 상태 탭에 점이 뜬다
+        Thread { runCatching { dev.hyeseong.lifelog.collector.core.UpdateModel.autoCheck(applicationContext) } }.start()
+    }
+
     /**
      * 노트북이 adb run-as로 넣어 둔 files/provision.json({device, url, key})을 설정으로 옮기고 지운다(SecondBrain DB 이전 7단계, API 모드).
      * 키를 인텐트 인자로 넘기지 않으려고 파일로 받는다. 디버그 빌드에서만 run-as가 되므로 다른 앱은 이 파일을 못 쓴다.
@@ -193,7 +199,10 @@ fun App(activity: MainActivity) {
         bottomBar = {
             if (detail == null) NavigationBar {
                 Tab.entries.forEach { t ->
-                    NavigationBarItem(selected = tab == t, onClick = { tab = t }, icon = { Text(t.label.take(1)) }, label = { Text(t.label) })
+                    NavigationBarItem(selected = tab == t, onClick = { tab = t }, icon = {
+                        if (t == Tab.STATUS && dev.hyeseong.lifelog.collector.core.UpdateModel.hasNew) BadgedBox(badge = { Badge() }) { Text(t.label.take(1)) }
+                        else Text(t.label.take(1))
+                    }, label = { Text(t.label) })
                 }
             }
         }
