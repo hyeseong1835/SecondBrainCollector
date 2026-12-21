@@ -18,7 +18,7 @@ public sealed class NetworkSource : ISource
 {
     public string Id => "network";
 
-    public sealed record Net(string Kind, string? Key, string? Name, string? Ssid, string? GatewayMac, string? Adapter);
+    public sealed record Net(string Kind, string? Key, string? Name, string? Ssid, string? Bssid, string? GatewayMac, string? Adapter);
 
     private System.Threading.Timer? _timer;
     private Net? _last;
@@ -47,7 +47,7 @@ public sealed class NetworkSource : ISource
             _emit?.Invoke(new Dictionary<string, object?>
             {
                 ["time"] = now, ["kind"] = cur.Kind, ["net_key"] = cur.Key, ["name"] = cur.Name,
-                ["ssid"] = cur.Ssid, ["gateway_mac"] = cur.GatewayMac, ["adapter"] = cur.Adapter,
+                ["ssid"] = cur.Ssid, ["bssid"] = cur.Bssid, ["gateway_mac"] = cur.GatewayMac, ["adapter"] = cur.Adapter,
             });
         }
     }
@@ -60,7 +60,7 @@ public sealed class NetworkSource : ISource
             .Select(n => (n, gw: n.GetIPProperties().GatewayAddresses.Select(g => g.Address)
                 .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any))))
             .Where(x => x.gw is not null).ToList();
-        if (withGw.Count == 0) return new Net("none", null, null, null, null, null);
+        if (withGw.Count == 0) return new Net("none", null, null, null, null, null, null);
 
         var profiles = Profiles();
         string? internetId = null;
@@ -73,10 +73,11 @@ public sealed class NetworkSource : ISource
         profiles.TryGetValue(n.Id.ToLowerInvariant(), out var prof);
         var mac = GatewayMac(gw!);
         var ssid = wifi ? prof.Ssid : null;
+        var bssid = wifi ? ConnectedBssid() : null;
         var name = wifi ? ssid : prof.Name ?? n.Name;
         string? key = wifi ? (ssid is { Length: > 0 } ? "wifi:" + ssid : null)
                            : mac is not null ? "lan:" + mac : "lan-ip:" + gw;
-        return new Net(wifi ? "wifi" : "ethernet", key, name, ssid, mac, n.Description);
+        return new Net(wifi ? "wifi" : "ethernet", key, name, ssid, bssid, mac, n.Description);
     }
 
     /// <summary>어댑터 id("{guid}" 소문자) → (SSID, 프로필 이름).</summary>
@@ -114,6 +115,41 @@ public sealed class NetworkSource : ISource
             return string.Join(":", mac.Take(6).Select(b => b.ToString("x2")));
         }
         catch (Exception) { return null; }
+    }
+
+    [DllImport("wlanapi.dll")] static extern uint WlanOpenHandle(uint ver, IntPtr reserved, out uint negotiated, out IntPtr handle);
+    [DllImport("wlanapi.dll")] static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
+    [DllImport("wlanapi.dll")] static extern uint WlanEnumInterfaces(IntPtr handle, IntPtr reserved, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern uint WlanQueryInterface(IntPtr handle, ref Guid iface, int opCode, IntPtr reserved, out uint dataSize, out IntPtr data, out int opcodeValueType);
+    [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+
+    /// <summary>현재 연결된 Wi-Fi AP의 BSSID("aa:bb:cc:dd:ee:ff"). 실패하면 null.</summary>
+    public static string? ConnectedBssid()
+    {
+        IntPtr h = IntPtr.Zero, ifs = IntPtr.Zero, data = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(2, IntPtr.Zero, out _, out h) != 0) return null;
+            if (WlanEnumInterfaces(h, IntPtr.Zero, out ifs) != 0 || Marshal.ReadInt32(ifs) == 0) return null;
+            var guid = Marshal.PtrToStructure<Guid>(ifs + 8);
+            // wlan_intf_opcode_current_connection = 7
+            if (WlanQueryInterface(h, ref guid, 7, IntPtr.Zero, out var size, out data, out _) != 0 || data == IntPtr.Zero || size < 596)
+                return null;
+            // WLAN_CONNECTION_ATTRIBUTES:
+            //   isState (4) + wlanConnectionMode (4) + strProfileName (512) + dot11Ssid (4 + 32 = 36) + dot11BssType (4) + dot11Bssid (6)
+            var bssidOffset = 4 + 4 + 512 + 36 + 4;
+            var mac = new byte[6];
+            Marshal.Copy(data + bssidOffset, mac, 0, 6);
+            if (mac.All(b => b == 0)) return null;
+            return string.Join(":", mac.Select(b => b.ToString("x2")));
+        }
+        catch (Exception) { return null; }
+        finally
+        {
+            if (data != IntPtr.Zero) WlanFreeMemory(data);
+            if (ifs != IntPtr.Zero) WlanFreeMemory(ifs);
+            if (h != IntPtr.Zero) WlanCloseHandle(h, IntPtr.Zero);
+        }
     }
 
     public void Dispose()

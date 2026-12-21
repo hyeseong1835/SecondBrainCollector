@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "phone-location",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "name": "위치",
   "min_host_version": 1,
   "platforms": [
@@ -16,18 +16,80 @@
       "required": true
     }
   ],
+  "settings": [
+    {
+      "key": "base_interval_min",
+      "type": "number",
+      "default": 10,
+      "label": "기본 GPS 주기(분)"
+    },
+    {
+      "key": "moving_interval_min",
+      "type": "number",
+      "default": 2,
+      "label": "이동 중 GPS 주기(분)"
+    },
+    {
+      "key": "still_return_min",
+      "type": "number",
+      "default": 5,
+      "label": "정지 복귀 대기(분)"
+    },
+    {
+      "key": "min_battery_pct",
+      "type": "number",
+      "default": 20,
+      "label": "가변 GPS 배터리 하한(%)"
+    },
+    {
+      "key": "pause_in_power_save",
+      "type": "boolean",
+      "default": true,
+      "label": "절전 모드에서 가변 GPS 중지"
+    },
+    {
+      "key": "activity_recognition",
+      "type": "boolean",
+      "default": true,
+      "label": "활동 인식(ActivityRecognition) 사용"
+    },
+    {
+      "key": "transit_ssids",
+      "type": "list",
+      "default": [
+        "RBUS WiFi Secure"
+      ],
+      "label": "이동 트리거 Wi-Fi SSID"
+    }
+  ],
   "outputs": [
     {
       "name": "point",
       "kind": "event",
-      "schema_version": 1,
+      "schema_version": 2,
       "columns": {
         "lat": "double precision",
         "lon": "double precision",
-        "accuracy": "double precision"
+        "accuracy": "double precision",
+        "speed": "double precision",
+        "provider": "text",
+        "bearing": "double precision"
       },
       "label": "lat",
       "identity": []
+    },
+    {
+      "name": "activity",
+      "kind": "span",
+      "schema_version": 1,
+      "columns": {
+        "activity": "text",
+        "confidence": "integer"
+      },
+      "label": "activity",
+      "identity": [
+        "activity"
+      ]
     }
   ]
 }

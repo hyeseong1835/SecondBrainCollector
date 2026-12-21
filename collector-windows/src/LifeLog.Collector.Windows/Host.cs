@@ -208,7 +208,11 @@ public sealed class Host : IAsyncDisposable
         "laptop_mic" => new LaptopMicSource(Log),
         "phone_link" => new PhoneLinkSource(Log),
         "network" => new NetworkSource(),
-        "lan_probe" => new LanProbeSource(Config.UsesApi ? Config.ApiUrl : null, Log),
+        "lan_probe" => new LanProbeSource(
+            Config.UsesApi ? Config.ApiUrl : null,
+            Log,
+            wifiProbeEnabled: () => _installs.TryGetValue("win-network", out var inst) && inst.Settings.ValueKind == JsonValueKind.Object && inst.Settings.TryGetProperty("wifi_probe_enabled", out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : true,
+            intervalMin: () => _installs.TryGetValue("win-network", out var inst) && inst.Settings.ValueKind == JsonValueKind.Object && inst.Settings.TryGetProperty("probe_interval_min", out var v) && v.TryGetInt32(out var m) ? m : 30),
         "audio_device" => new AudioDeviceSource(Log),
         "bluetooth" => new BluetoothSource(Log),
         "agy_session" => new AgySessionSource(Log),

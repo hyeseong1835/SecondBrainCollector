@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "win-network",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "네트워크 (Windows)",
   "min_host_version": 1,
   "platforms": [
@@ -24,12 +24,13 @@
     {
       "name": "connection",
       "kind": "span",
-      "schema_version": 1,
+      "schema_version": 2,
       "columns": {
         "kind": "text",
         "net_key": "text",
         "name": "text",
         "ssid": "text",
+        "bssid": "text",
         "gateway_mac": "text",
         "adapter": "text"
       },
@@ -67,6 +68,18 @@
       "label": "네트워크별 거리 구간",
       "x-ui": "network-zones",
       "description": "JSON. 설정 › 수집기·소스 › 네트워크별 거리 구간 화면에서 고친다(직접 고치지 않아도 된다). 수집기는 읽지 않고 화면(웹·데스크톱)만 쓴다."
+    },
+    {
+      "key": "wifi_probe_enabled",
+      "type": "boolean",
+      "default": true,
+      "label": "Wi-Fi 연결 시 LanProbe(상위 홉·주변 AP) 실행"
+    },
+    {
+      "key": "probe_interval_min",
+      "type": "number",
+      "default": 30,
+      "label": "LanProbe 탐침 주기(분)"
     }
   ]
 }

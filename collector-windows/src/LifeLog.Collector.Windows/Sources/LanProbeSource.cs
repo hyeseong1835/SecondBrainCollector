@@ -16,7 +16,7 @@ namespace LifeLog.Collector.Windows.Sources;
 /// AP: wlanapi로 훑기(WlanScan) 뒤 4초 기다려 BSS 목록. 무선 어댑터가 없거나 꺼져 있으면 비운다(Windows 11 24H2는 위치 권한이 없으면 denied).
 /// 개인정보: 행은 이 PC 큐와 사용자 서버에만 간다.
 /// </summary>
-public sealed class LanProbeSource(string? apiUrl, Action<string> log) : ISource
+public sealed class LanProbeSource(string? apiUrl, Action<string> log, Func<bool>? wifiProbeEnabled = null, Func<int>? intervalMin = null) : ISource
 {
     public string Id => "lan_probe";
 
@@ -25,7 +25,7 @@ public sealed class LanProbeSource(string? apiUrl, Action<string> log) : ISource
 
     private System.Threading.Timer? _timer;
     private Action<Dictionary<string, object?>>? _emit;
-    private readonly LanProbe.Schedule _schedule = new(Interval);
+    private readonly LanProbe.Schedule _schedule = new(TimeSpan.FromMinutes(Math.Clamp(intervalMin?.Invoke() ?? 30, 5, 360)));
     private int _running;
 
     public void Start(Action<Dictionary<string, object?>> emit)
@@ -44,7 +44,8 @@ public sealed class LanProbeSource(string? apiUrl, Action<string> log) : ISource
         {
             NetworkSource.Net net;
             try { net = NetworkSource.Read(); } catch (Exception) { return; }
-            var key = net.Kind == "ethernet" ? net.Key : null;
+            var allowWifi = wifiProbeEnabled?.Invoke() ?? true;
+            var key = net.Kind == "ethernet" || (allowWifi && net.Kind == "wifi") ? net.Key : null;
             if (!_schedule.Due(key, DateTime.UtcNow)) return;
             var ev = Probe(net);
             _emit?.Invoke(ev);

@@ -30,14 +30,14 @@ export default {
     ctx.on("network", ev => {
       const key = ev.kind === "none" ? null : (ev.net_key || null);
       if (open && open.key === key) {
-        ctx.span.update(open.id, { name: ev.name ?? null, ssid: ev.ssid ?? null, gateway_mac: ev.gateway_mac ?? null, adapter: ev.adapter ?? null });
+        ctx.span.update(open.id, { name: ev.name ?? null, ssid: ev.ssid ?? null, bssid: ev.bssid ?? null, gateway_mac: ev.gateway_mac ?? null, adapter: ev.adapter ?? null });
         return;
       }
       close(ctx, ev.time);
       if (key == null) return;
       open = {
         key,
-        id: ctx.span.open("connection", { start: ev.time, kind: ev.kind, net_key: key, name: ev.name ?? null, ssid: ev.ssid ?? null, gateway_mac: ev.gateway_mac ?? null, adapter: ev.adapter ?? null })
+        id: ctx.span.open("connection", { start: ev.time, kind: ev.kind, net_key: key, name: ev.name ?? null, ssid: ev.ssid ?? null, bssid: ev.bssid ?? null, gateway_mac: ev.gateway_mac ?? null, adapter: ev.adapter ?? null })
       };
     });
   },
