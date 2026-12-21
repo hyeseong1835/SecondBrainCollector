@@ -1,0 +1,58 @@
+{
+  "type": "collector",
+  "id": "win-edge-history",
+  "version": "1.0.0",
+  "name": "Edge 방문 기록",
+  "min_host_version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "runtimes": {
+    "js": "main.js"
+  },
+  "capabilities": [
+    {
+      "id": "event:edge_history",
+      "required": true
+    }
+  ],
+  "outputs": [
+    {
+      "name": "visit",
+      "kind": "event",
+      "schema_version": 1,
+      "columns": {
+        "url": "text",
+        "domain": "text",
+        "title": "text",
+        "profile": "text",
+        "transition": "text",
+        "duration_ms": "integer"
+      },
+      "label": "domain",
+      "index": [
+        "domain",
+        "profile"
+      ]
+    }
+  ],
+  "privacy": [
+    {
+      "key": "exclude_domains",
+      "type": "multiselect",
+      "default": [
+        "localhost",
+        "127.0.0.1"
+      ],
+      "label": "제외할 도메인",
+      "allow_custom": true
+    },
+    {
+      "key": "exclude_keywords",
+      "type": "multiselect",
+      "default": [],
+      "label": "제목·URL 제외 키워드",
+      "allow_custom": true
+    }
+  ]
+}
