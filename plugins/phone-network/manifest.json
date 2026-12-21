@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "phone-network",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "네트워크 (안드로이드)",
   "min_host_version": 1,
   "platforms": [
@@ -28,11 +28,43 @@
       "label": "BSSID(공유기 MAC) 저장 (끄면 SSID만. BSSID는 위치를 알아낼 수 있다)"
     }
   ],
+  "settings": [
+    {
+      "key": "wifi_ap_hold_s",
+      "type": "number",
+      "default": 60,
+      "label": "wifi_ap 로밍 유지(초)"
+    },
+    {
+      "key": "wifi_scan_enabled",
+      "type": "boolean",
+      "default": true,
+      "label": "주변 Wi-Fi AP 스캔 저장"
+    },
+    {
+      "key": "wifi_scan_top_n",
+      "type": "number",
+      "default": 15,
+      "label": "주변 AP 상위 저장 개수"
+    },
+    {
+      "key": "cell_tower_enabled",
+      "type": "boolean",
+      "default": true,
+      "label": "기지국 셀 ID 저장"
+    },
+    {
+      "key": "hotspot_enabled",
+      "type": "boolean",
+      "default": true,
+      "label": "핫스팟 상태 저장"
+    }
+  ],
   "outputs": [
     {
       "name": "wifi",
       "kind": "span",
-      "schema_version": 1,
+      "schema_version": 2,
       "columns": {
         "network": "text",
         "ssid": "text",
@@ -46,7 +78,11 @@
         "metered": "boolean",
         "ip": "text",
         "gateway": "text",
-        "roams": "integer"
+        "roams": "integer",
+        "captive_portal": "boolean",
+        "dns": "jsonb",
+        "private_dns": "text",
+        "mtu": "integer"
       },
       "label": "ssid",
       "identity": [
@@ -54,6 +90,60 @@
       ],
       "index": [
         "ssid"
+      ]
+    },
+    {
+      "name": "wifi_ap",
+      "kind": "span",
+      "schema_version": 1,
+      "columns": {
+        "connection_id": "text",
+        "ssid": "text",
+        "bssid": "text",
+        "frequency_mhz": "integer",
+        "band": "text"
+      },
+      "label": "bssid",
+      "identity": [
+        "connection_id"
+      ],
+      "index": [
+        "ssid",
+        "bssid"
+      ]
+    },
+    {
+      "name": "wifi_scan",
+      "kind": "event",
+      "schema_version": 1,
+      "columns": {
+        "aps": "jsonb",
+        "ap_count": "integer",
+        "source": "text"
+      },
+      "label": "ap_count"
+    },
+    {
+      "name": "cell_tower",
+      "kind": "event",
+      "schema_version": 1,
+      "columns": {
+        "cells": "jsonb",
+        "cell_count": "integer"
+      },
+      "label": "cell_count"
+    },
+    {
+      "name": "hotspot",
+      "kind": "span",
+      "schema_version": 1,
+      "columns": {
+        "enabled": "boolean",
+        "iface": "text"
+      },
+      "label": "iface",
+      "identity": [
+        "iface"
       ]
     },
     {

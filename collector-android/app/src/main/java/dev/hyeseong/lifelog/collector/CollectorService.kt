@@ -285,7 +285,7 @@ class CollectorService : Service() {
         for (src in plugins.flatMap { it.subscribed }.distinct()) {
             val s: EventSource = when (src) {
                 "screen" -> ScreenSource(this)
-                "location" -> LocationSource(this)
+                "location" -> LocationSource(this) { installs["phone-location"]?.settings ?: JSONObject() }
                 "media" -> MediaSource(this)
                 "notification" -> NotificationSource(this)
                 "network" -> NetworkSource(this)
@@ -295,7 +295,12 @@ class CollectorService : Service() {
                 else -> continue
             }
             try {
-                s.start { ev -> handler.post { for (p in plugins) p.deliver(src, ev.toString()) } }
+                s.start { ev ->
+                    handler.post {
+                        if (src == "network") (eventSources["location"] as? LocationSource)?.notifyNetworkHint(ev)
+                        for (p in plugins) p.deliver(src, ev.toString())
+                    }
+                }
                 eventSources[src] = s
                 log(this, "소스 켬: $src")
             } catch (e: Exception) { log(this, "소스 $src 실패: ${e.message}") }

@@ -90,6 +90,7 @@ dependencies {
     // 원격 명령 즉시 깨우기(FCM)
     implementation(platform("com.google.firebase:firebase-bom:34.0.0"))
     implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10")

@@ -1,7 +1,10 @@
 package dev.hyeseong.lifelog.collector.sources
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -14,6 +17,11 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.telephony.CellInfoGsm
+import android.telephony.CellInfoLte
+import android.telephony.CellInfoNr
+import android.telephony.CellInfoWcdma
+import android.telephony.CellIdentityNr
 import android.telephony.SignalStrength
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
@@ -22,6 +30,7 @@ import android.telephony.TelephonyManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.time.Instant
 import java.util.concurrent.Executor
 
@@ -42,6 +51,9 @@ class NetworkSource(private val context: Context) : EventSource {
     private val executor = Executor { handler.post(it) }
     private var callbacks = ArrayList<ConnectivityManager.NetworkCallback>()
     private var telephony: Pair<TelephonyManager, TelephonyCallback>? = null
+    private var hotspotReceiver: BroadcastReceiver? = null
+    private var scanTicker: Runnable? = null
+    private var lastHotspotOn: Boolean? = null
 
     private class State(var caps: NetworkCapabilities? = null, var link: LinkProperties? = null, var signature: String? = null, var rssi: Int? = null)
     // 아래는 전부 handler 스레드에서만 만진다
@@ -96,14 +108,117 @@ class NetworkSource(private val context: Context) : EventSource {
         handler.post { guard("default") { if (defaultSig == null && cm.activeNetwork == null) defaultChanged(null, null) } }
 
         startTelephony()
+        startExtras()
     }
 
     override fun close() {
+        scanTicker?.let { handler.removeCallbacks(it) }; scanTicker = null
+        hotspotReceiver?.let { try { context.unregisterReceiver(it) } catch (_: Exception) {} }; hotspotReceiver = null
         for (cb in callbacks) try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         callbacks.clear()
         telephony?.let { (tm, cb) -> try { tm.unregisterTelephonyCallback(cb) } catch (_: Exception) {} }
         telephony = null
         thread.quitSafely()
+    }
+
+    private fun startExtras() {
+        try {
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) = guard("hotspot") {
+                    val state = i.getIntExtra("wifi_state", -1)
+                    if (state == 13 || state == 11) emitHotspot(state == 13, "ap0")
+                }
+            }
+            context.registerReceiver(r, IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED"), Context.RECEIVER_EXPORTED)
+            hotspotReceiver = r
+        } catch (_: Exception) {}
+
+        val task = object : Runnable {
+            override fun run() {
+                guard("wifi_scan") { emitWifiScan() }
+                guard("cell_tower") { emitCellTowers() }
+                guard("hotspot_poll") { pollHotspot() }
+                handler.postDelayed(this, 10 * 60_000L)
+            }
+        }
+        scanTicker = task
+        handler.postDelayed(task, 15_000L)
+    }
+
+    private fun emitHotspot(on: Boolean, iface: String) {
+        if (lastHotspotOn == on) return
+        lastHotspotOn = on
+        emit(JSONObject().put("time", Instant.now().toString()).put("kind", "hotspot").put("enabled", on).put("iface", iface))
+    }
+
+    private fun pollHotspot() {
+        val activeIface = try {
+            val en = NetworkInterface.getNetworkInterfaces()
+            var hit: String? = null
+            while (en != null && en.hasMoreElements()) {
+                val ni = en.nextElement()
+                if (ni.isUp && (ni.name.startsWith("ap") || ni.name == "swlan0" || ni.name.startsWith("rndis"))) { hit = ni.name; break }
+            }
+            hit
+        } catch (_: Exception) { null }
+        emitHotspot(activeIface != null, activeIface ?: "ap0")
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun emitWifiScan() {
+        if (!hasLocation()) return
+        val results = try { wm?.scanResults ?: emptyList() } catch (_: SecurityException) { emptyList() } catch (_: Exception) { emptyList() }
+        if (results.isEmpty()) return
+        val arr = JSONArray()
+        for (sr in results) {
+            val b = sr.BSSID?.takeUnless { it == "02:00:00:00:00:00" } ?: continue
+            arr.put(JSONObject()
+                .put("bssid", b.lowercase())
+                .put("ssid", sr.SSID ?: "")
+                .put("rssi", sr.level)
+                .put("frequency_mhz", sr.frequency))
+        }
+        if (arr.length() > 0)
+            emit(JSONObject().put("time", Instant.now().toString()).put("kind", "wifi_scan").put("aps", arr).put("source", "cache"))
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun emitCellTowers() {
+        if (!hasLocation()) return
+        val tm = context.getSystemService(TelephonyManager::class.java) ?: return
+        val infos = try { tm.allCellInfo ?: emptyList() } catch (_: SecurityException) { emptyList() } catch (_: Exception) { emptyList() }
+        if (infos.isEmpty()) return
+        val arr = JSONArray()
+        for (ci in infos) {
+            when (ci) {
+                is CellInfoLte -> {
+                    val id = ci.cellIdentity
+                    if (id.ci != Int.MAX_VALUE) arr.put(JSONObject().put("type", "lte").put("mcc", id.mccString ?: JSONObject.NULL)
+                        .put("mnc", id.mncString ?: JSONObject.NULL).put("tac", id.tac.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL)
+                        .put("ci", id.ci).put("dbm", ci.cellSignalStrength.dbm.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL))
+                }
+                is CellInfoNr -> {
+                    val id = ci.cellIdentity as? CellIdentityNr ?: continue
+                    if (id.nci != Long.MAX_VALUE) arr.put(JSONObject().put("type", "nr").put("mcc", id.mccString ?: JSONObject.NULL)
+                        .put("mnc", id.mncString ?: JSONObject.NULL).put("tac", id.tac.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL)
+                        .put("ci", id.nci).put("dbm", ci.cellSignalStrength.dbm.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL))
+                }
+                is CellInfoWcdma -> {
+                    val id = ci.cellIdentity
+                    if (id.cid != Int.MAX_VALUE) arr.put(JSONObject().put("type", "wcdma").put("mcc", id.mccString ?: JSONObject.NULL)
+                        .put("mnc", id.mncString ?: JSONObject.NULL).put("tac", id.lac.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL)
+                        .put("ci", id.cid).put("dbm", ci.cellSignalStrength.dbm.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL))
+                }
+                is CellInfoGsm -> {
+                    val id = ci.cellIdentity
+                    if (id.cid != Int.MAX_VALUE) arr.put(JSONObject().put("type", "gsm").put("mcc", id.mccString ?: JSONObject.NULL)
+                        .put("mnc", id.mncString ?: JSONObject.NULL).put("tac", id.lac.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL)
+                        .put("ci", id.cid).put("dbm", ci.cellSignalStrength.dbm.takeIf { it != Int.MAX_VALUE } ?: JSONObject.NULL))
+                }
+            }
+        }
+        if (arr.length() > 0)
+            emit(JSONObject().put("time", Instant.now().toString()).put("kind", "cell_tower").put("cells", arr))
     }
 
     /** 기본 데이터 SIM의 신호와 망 종류(LTE·5G NSA 같은 표시 종류). 권한이 모자라면 그 부분만 빠진다. */
