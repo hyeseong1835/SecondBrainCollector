@@ -92,8 +92,8 @@ class LlmCorrectTests(unittest.TestCase):
         runner = _fake_runner(stdout=stdout)
         obj = LC.run_provider("agy", "prompt", runner=runner)
         self.assertEqual(obj, {"edits": []})
-        self.assertEqual(runner.calls[0][0][1:5], ["--output-format", "json", "-p", "prompt"])
-        self.assertIsNone(runner.calls[0][1])
+        self.assertEqual(runner.calls[0][0][1:4], ["-p", "--output-format", "json"])
+        self.assertEqual(runner.calls[0][1], "prompt")
 
     def test_run_provider_detects_quota_error(self):
         runner = _fake_runner(stderr="Error: rate limit reached for this account", returncode=1)

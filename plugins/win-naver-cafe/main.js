@@ -122,10 +122,32 @@ function pollBoard(ctx, info, menuId, done) {
     if (!info.name && r.cafeName) info.name = r.cafeName;
     const fresh = r.articleList.filter(a => a && a.articleId > last && !a.blindArticle).sort((x, y) => x.articleId - y.articleId);
     const withBody = ctx.settings.fetch_body !== false;
+    let maxOkId = last;
+    let blocked = false;
+    const record = (a, body, status) => {
+      emitArticle(ctx, info, a, body, status);
+      if (status === "login_needed" || status === "error") {
+        blocked = true;
+      } else if (!blocked && a.articleId > maxOkId) {
+        maxOkId = a.articleId;
+      }
+    };
+    const finishBoard = () => {
+      if (maxOkId > last) ctx.state.set(stateKey, maxOkId);
+      if (fresh.length) ctx.log(`${info.name || info.id} ${menuId ?? "전체"}: 새 글 ${fresh.length}개`);
+      done();
+    };
+    if (!withBody) {
+      for (const a of fresh) record(a, null, "skipped");
+      finishBoard();
+      return;
+    }
     series(fresh, (a, next) => {
-      const finish = (body, status) => { emitArticle(ctx, info, a, body, status); ctx.state.set(stateKey, a.articleId); next(); };
-      if (withBody) fetchBody(ctx, info.id, a.articleId, finish); else finish(null, "skipped");
-    }, () => { if (fresh.length) ctx.log(`${info.name || info.id} ${menuId ?? "전체"}: 새 글 ${fresh.length}개`); done(); });
+      fetchBody(ctx, info.id, a.articleId, (body, status) => {
+        record(a, body, status);
+        next();
+      });
+    }, finishBoard);
   });
 }
 

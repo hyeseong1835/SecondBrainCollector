@@ -38,15 +38,16 @@ function settle(ctx, now) { for (const a in dev) { const c = dev[a].closing; if 
 function ensure(ctx, ev, keepAddr) {
   let d = dev[ev.address];
   if (d) { d.closing = null; return d; }
-  d = dev[ev.address] = { transports: new Set(), profiles: new Set(), battery_start: null, kind: null, closing: null };
+  d = dev[ev.address] = { transports: new Set(), profiles: new Set(), battery_start: null, kind: null, closing: null, name: ev.name || null };
   d.kind = kindOf(ev, d.profiles);
-  d.id = ctx.span.open("connection", { start: ev.time, address: keepAddr ? ev.address : null, name: ev.name, kind: d.kind, device_type: ev.device_type,
+  d.id = ctx.span.open("connection", { start: ev.time, address: keepAddr ? ev.address : null, name: d.name, kind: d.kind, device_type: ev.device_type,
     major_class: ev.major_class, device_class: ev.device_class, transports: null, profiles: null });
   return d;
 }
 function refresh(ctx, ev, d) {
+  if (ev.name) d.name = ev.name;
   d.kind = kindOf(ev, d.profiles);
-  ctx.span.update(d.id, { name: ev.name, kind: d.kind, device_type: ev.device_type, transports: join(d.transports), profiles: join(d.profiles) });
+  ctx.span.update(d.id, { name: d.name, kind: d.kind, device_type: ev.device_type, transports: join(d.transports), profiles: join(d.profiles) });
 }
 
 function onAdapter(ctx, ev) {
@@ -59,8 +60,8 @@ function onAdapter(ctx, ev) {
 
 export default {
   start(ctx) {
-    const keepAddr = ctx.settings.store_address !== false;
     ctx.on("bluetooth", ev => {
+      const keepAddr = ctx.settings.store_address !== false;
       settle(ctx, t(ev.time));
       if (ev.kind === "adapter") return onAdapter(ctx, ev);
       const a = ev.address;
@@ -76,6 +77,10 @@ export default {
           const d = dev[a];
           if (ev.transport) d.transports.delete(ev.transport); else d.transports.clear();
           if (d.transports.size === 0) { d.closing = ev.time; closeAudio(ctx, a, ev.time); }
+        } else if (ev.kind === "profile" && ev.state === "disconnected" && dev[a]) {
+          const d = dev[a];
+          if (ev.profile) d.profiles.delete(ev.profile);
+          if (d.transports.size === 0 && d.profiles.size === 0) { d.closing = ev.time; closeAudio(ctx, a, ev.time); }
         }
         return;
       }

@@ -307,7 +307,7 @@ def _looks_like_quota(text: str) -> bool:
 def build_cli_command(provider: str, *, prompt: str = "", model: str | None = None) -> tuple[list[str], str | None]:
     """프로바이더별 (명령줄, stdin 입력)을 만든다.
     - claude: -p + stdin으로 프롬프트 전달
-    - agy: --output-format json -p <prompt> 인자로 직접 전달(stdin 미수신)
+    - agy: -p --output-format json + stdin으로 프롬프트 전달
     """
     if provider == "claude":
         exe = shutil.which("claude") or "claude"
@@ -317,11 +317,10 @@ def build_cli_command(provider: str, *, prompt: str = "", model: str | None = No
         return cmd, prompt
     if provider == "agy":
         exe = shutil.which("agy") or "agy"
-        cmd = [exe, "--output-format", "json"]
+        cmd = [exe, "-p", "--output-format", "json"]
         if model:
             cmd += ["--model", model]
-        cmd += ["-p", prompt]
-        return cmd, None
+        return cmd, prompt
     raise ValueError(f"지원하지 않는 제공자: {provider} (claude 또는 agy)")
 
 

@@ -9,6 +9,7 @@ import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.records.*
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.runBlocking
@@ -116,7 +117,16 @@ class HealthSource(private val context: Context) : ReadSource {
             "sleep_stage" -> read(SleepSessionRecord::class, range).forEach { s -> s.stages.forEach { st ->
                 span(st.startTime, st.endTime, Duration.between(st.startTime, st.endTime).toMinutes().toDouble(), "min", stageName(st.stage)) } }
             "exercise" -> read(ExerciseSessionRecord::class, range).forEach { e ->
-                span(e.startTime, e.endTime, null, "kcal", e.title ?: "exercise:${e.exerciseType}") }
+                val kcal = runCatching {
+                    client.aggregate(
+                        AggregateRequest(
+                            setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
+                            TimeRangeFilter.between(e.startTime, e.endTime),
+                        )
+                    )[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories
+                }.getOrNull()
+                span(e.startTime, e.endTime, kcal, "kcal", e.title ?: "exercise:${e.exerciseType}")
+            }
             else -> throw IllegalArgumentException("모르는 지표: $metric")
         }
         out.toString()

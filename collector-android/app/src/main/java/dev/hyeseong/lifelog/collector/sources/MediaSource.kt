@@ -23,7 +23,7 @@ class MediaSource(private val context: Context) : EventSource {
     private val component = ComponentName(context, MediaListenerService::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val hooked = HashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
-    private val last = HashMap<String, List<Any?>>()
+    private val last = HashMap<MediaSession.Token, List<Any?>>()
     private var emit: ((JSONObject) -> Unit)? = null
     private val listener = MediaSessionManager.OnActiveSessionsChangedListener { hook(it ?: emptyList()) }
 
@@ -59,18 +59,25 @@ class MediaSource(private val context: Context) : EventSource {
     }
 
     private fun report(c: MediaController, gone: Boolean = false) {
+        val token = c.sessionToken
         val md = c.metadata
         val playing = !gone && c.playbackState?.state == PlaybackState.STATE_PLAYING
         val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
         val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
         val album = md?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         val duration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val key = c.packageName
+        val prev = last[token]
         val cur = listOf(title, artist, album, playing)
-        if (last[key] == cur) return
-        last[key] = cur
-        if (title.isEmpty() && !playing) return
-        emit?.invoke(JSONObject().put("time", Instant.now().toString()).put("package", key).put("title", title).put("artist", artist)
+        val wasPlaying = prev?.getOrNull(3) == true
+        if (gone) {
+            last.remove(token)
+            if (prev != null && !wasPlaying && title.isEmpty()) return
+        } else {
+            if (prev == cur) return
+            last[token] = cur
+            if (!playing && !wasPlaying && title.isEmpty()) return
+        }
+        emit?.invoke(JSONObject().put("time", Instant.now().toString()).put("package", c.packageName).put("title", title).put("artist", artist)
             .put("album", album).put("duration_ms", duration).put("playing", playing))
     }
 
@@ -78,5 +85,7 @@ class MediaSource(private val context: Context) : EventSource {
         try { msm.removeOnActiveSessionsChangedListener(listener) } catch (_: Exception) {}
         for ((c, cb) in hooked.values) try { c.unregisterCallback(cb) } catch (_: Exception) {}
         hooked.clear()
+        last.clear()
+        emit = null
     }
 }

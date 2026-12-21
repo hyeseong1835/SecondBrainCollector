@@ -55,10 +55,13 @@ class NetworkSource(private val context: Context) : EventSource {
         try { body() } catch (e: Exception) { android.util.Log.w("LifeLog", "network 소스 $what 실패: $e") }
     }
 
+    private fun hasLocation(): Boolean =
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     override fun start(emit: (JSONObject) -> Unit) {
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) throw IllegalStateException("위치 권한이 없습니다(와이파이 이름을 읽으려면 필요)")
         this.emit = emit
-        val all = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        val cbFlags = if (hasLocation()) ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO else 0
+        val all = object : ConnectivityManager.NetworkCallback(cbFlags) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = guard("caps") {
                 val s = states.getOrPut(network) { State() }
                 s.caps = caps
@@ -84,7 +87,7 @@ class NetworkSource(private val context: Context) : EventSource {
         cm.registerNetworkCallback(NetworkRequest.Builder().clearCapabilities().build(), all, handler)
         callbacks.add(all)
 
-        val def = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        val def = object : ConnectivityManager.NetworkCallback(cbFlags) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = guard("default") { defaultChanged(network, caps) }
             override fun onLost(network: Network) = guard("default") { defaultChanged(null, null) }
         }
@@ -141,7 +144,7 @@ class NetworkSource(private val context: Context) : EventSource {
     private fun defaultChanged(network: Network?, caps: NetworkCapabilities?) {
         val t = if (caps == null) "none" else transport(caps)
         val label: Any = when (t) {
-            "wifi" -> ssid(caps!!.transportInfo as? WifiInfo) ?: JSONObject.NULL
+            "wifi" -> if (hasLocation()) ssid(caps!!.transportInfo as? WifiInfo) ?: JSONObject.NULL else JSONObject.NULL
             "cellular" -> carrier(caps!!) ?: JSONObject.NULL
             else -> JSONObject.NULL
         }
@@ -167,8 +170,9 @@ class NetworkSource(private val context: Context) : EventSource {
             o.put("up_kbps", caps.linkUpstreamBandwidthKbps)
             val w = caps.transportInfo as? WifiInfo
             if (w != null) {
-                o.put("ssid", ssid(w) ?: JSONObject.NULL)
-                o.put("bssid", w.bssid?.takeUnless { it == "02:00:00:00:00:00" } ?: JSONObject.NULL)
+                val locOk = hasLocation()
+                o.put("ssid", if (locOk) ssid(w) ?: JSONObject.NULL else JSONObject.NULL)
+                o.put("bssid", if (locOk) w.bssid?.takeUnless { it == "02:00:00:00:00:00" } ?: JSONObject.NULL else JSONObject.NULL)
                 o.put("frequency_mhz", w.frequency)
                 o.put("link_speed_mbps", w.linkSpeed)
                 o.put("standard", standardName(w.wifiStandard))

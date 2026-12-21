@@ -5,10 +5,18 @@ export default {
   start(ctx) {
     ctx.on("window", ev => {
       const prev = cur; cur = null;
-      if (prev) ctx.span.close(prev, ev.time);
+      if (prev != null) ctx.span.close(prev, ev.time);
       const masked = (ctx.privacy.mask_title_apps || []).includes(ev.app);
       cur = ctx.span.open("window", { start: ev.time, app: ev.app, title: masked ? null : ev.title, pid: ev.pid });
     });
+    if (ctx.has && ctx.has("event:power")) {
+      ctx.on("power", ev => {
+        if (ev.kind === "lock" || ev.kind === "sleep" || ev.kind === "shutdown" || ev.kind === "logoff") {
+          const prev = cur; cur = null;
+          if (prev != null) ctx.span.close(prev, ev.time);
+        }
+      });
+    }
   },
-  stop(ctx) { const prev = cur; cur = null; if (prev) ctx.span.close(prev, ctx.now()); }
+  stop(ctx) { const prev = cur; cur = null; if (prev != null) ctx.span.close(prev, ctx.now()); }
 };

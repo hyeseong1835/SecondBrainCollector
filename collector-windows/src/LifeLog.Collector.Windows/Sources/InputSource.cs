@@ -23,17 +23,22 @@ public sealed class InputSource : ISource
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int x, y; }
     [StructLayout(LayoutKind.Sequential)] private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
+    [StructLayout(LayoutKind.Sequential)] private struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public UIntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Sequential)] private struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public UIntPtr dwExtraInfo; }
 
     private const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
-    private const uint WM_QUIT = 0x12, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_MOUSEMOVE = 0x200,
+    private const uint WM_QUIT = 0x12, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105, WM_MOUSEMOVE = 0x200,
         WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207, WM_XBUTTONDOWN = 0x20B, WM_MOUSEWHEEL = 0x20A, WM_MOUSEHWHEEL = 0x20E;
 
     private HookProc? _kb, _ms;   // GC가 거두지 않게 필드로 잡아 둔다
     private IntPtr _hkb, _hms;
+    private Thread? _thread;
     private uint _threadId;
     private long _keys, _clicks, _scrolls, _mousePx;
-    private int _lastX = int.MinValue, _lastY;
+    private readonly HashSet<uint> _pressedKeys = new(); // 훅 스레드 전용
+    private bool _hasLast;
+    private int _lastX, _lastY;
+    private long _lastMoveMs;
     private System.Threading.Timer? _timer;
     private Action<Dictionary<string, object?>>? _emit;
 
@@ -41,7 +46,7 @@ public sealed class InputSource : ISource
     {
         _emit = emit;
         var ready = new ManualResetEventSlim();
-        new Thread(() =>
+        _thread = new Thread(() =>
         {
             _threadId = GetCurrentThreadId();
             _kb = KeyboardHook; _ms = MouseHook;
@@ -51,7 +56,8 @@ public sealed class InputSource : ISource
             while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
             if (_hkb != IntPtr.Zero) UnhookWindowsHookEx(_hkb);
             if (_hms != IntPtr.Zero) UnhookWindowsHookEx(_hms);
-        }) { Name = "lifelog-input", IsBackground = true }.Start();
+        }) { Name = "lifelog-input", IsBackground = true };
+        _thread.Start();
         ready.Wait();
         if (_hkb == IntPtr.Zero || _hms == IntPtr.Zero) throw new InvalidOperationException("입력 훅 설치 실패");
         // 다음 분 경계부터 1분마다
@@ -75,7 +81,20 @@ public sealed class InputSource : ISource
 
     private IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0) { var m = (uint)wParam; if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) Interlocked.Increment(ref _keys); }
+        if (nCode >= 0)
+        {
+            var m = (uint)wParam;
+            if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)
+            {
+                var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                if (_pressedKeys.Add(kb.vkCode)) Interlocked.Increment(ref _keys);
+            }
+            else if (m == WM_KEYUP || m == WM_SYSKEYUP)
+            {
+                var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                _pressedKeys.Remove(kb.vkCode);
+            }
+        }
         return CallNextHookEx(_hkb, nCode, wParam, lParam);
     }
 
@@ -90,8 +109,15 @@ public sealed class InputSource : ISource
                 case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: Interlocked.Increment(ref _scrolls); break;
                 case WM_MOUSEMOVE:
                     var s = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                    if (_lastX != int.MinValue) Interlocked.Add(ref _mousePx, Math.Abs(s.pt.x - _lastX) + Math.Abs(s.pt.y - _lastY));
-                    _lastX = s.pt.x; _lastY = s.pt.y;
+                    var nowMs = Environment.TickCount64;
+                    if (_hasLast)
+                    {
+                        var gapMs = nowMs - _lastMoveMs;
+                        var dist = Math.Abs((long)s.pt.x - _lastX) + Math.Abs((long)s.pt.y - _lastY);
+                        if (gapMs > 5000 || dist > 4000) _hasLast = false;
+                        else Interlocked.Add(ref _mousePx, dist);
+                    }
+                    _lastX = s.pt.x; _lastY = s.pt.y; _lastMoveMs = nowMs; _hasLast = true;
                     break;
             }
         }
@@ -102,5 +128,7 @@ public sealed class InputSource : ISource
     {
         _timer?.Dispose();
         if (_threadId != 0) PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        try { _thread?.Join(2000); } catch { }
+        Flush();
     }
 }

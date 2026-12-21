@@ -9,7 +9,7 @@ export default {
         if (same) return;
         if (c) ctx.span.close(c.id, ev.time);
         cur[ev.package] = { id: ctx.span.open("media", { start: ev.time, package: ev.package, title: ev.title, artist: ev.artist, album: ev.album, duration_ms: ev.duration_ms }), title: ev.title };
-      } else if (c && same) {
+      } else if (c) {
         ctx.span.close(c.id, ev.time);
         delete cur[ev.package];
       }
