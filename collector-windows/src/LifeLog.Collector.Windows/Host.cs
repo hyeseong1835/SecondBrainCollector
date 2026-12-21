@@ -193,7 +193,7 @@ public sealed class Host : IAsyncDisposable
         while (Queue.Count() > 0 && _uploader.LastError is null) await Task.Delay(500);
     }
 
-    public static readonly HashSet<string> KnownSources = ["window", "idle", "power", "media", "input", "battery", "discord_output", "discord_bot", "laptop_mic", "phone_link", "network", "audio_device", "bluetooth", "lan_probe", "agy_session"];
+    public static readonly HashSet<string> KnownSources = ["window", "idle", "power", "media", "input", "battery", "discord_output", "discord_bot", "laptop_mic", "phone_link", "network", "audio_device", "bluetooth", "lan_probe", "agy_session", "edge_history"];
 
     private ISource? CreateSource(string id) => id switch
     {
@@ -212,6 +212,7 @@ public sealed class Host : IAsyncDisposable
         "audio_device" => new AudioDeviceSource(Log),
         "bluetooth" => new BluetoothSource(Log),
         "agy_session" => new AgySessionSource(Log),
+        "edge_history" => new EdgeHistorySource(Log),
         _ => null,
     };
 
