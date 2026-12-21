@@ -188,9 +188,14 @@ class AudioSource(
                     s.write(buf, db)
                     quiet = if (db < floor + KEEP_DB) quiet + 1 else 0
                     if (shouldCloseSegment(s.frames, quiet)) {
-                        emit(s.finish(Instant.now(), floor))
-                        runCatching { onSegmentClosed() }
-                        seg = null; quiet = 0
+                        try {
+                            emit(s.finish(Instant.now(), floor))
+                            runCatching { onSegmentClosed() }
+                        } catch (e: Exception) {
+                            android.util.Log.w("SecondBrain", "audio 세그먼트 마무리 실패: $e")
+                        } finally {
+                            seg = null; quiet = 0
+                        }
                     }
                 }
             }
@@ -265,7 +270,7 @@ class AudioSource(
                 val o = codec.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
                 when {
                     o == MediaCodec.INFO_TRY_AGAIN_LATER -> { if (!eos || ++waits > 100) return }
-                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start() }
+                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> if (track < 0) { track = muxer.addTrack(codec.outputFormat); muxer.start() }
                     o >= 0 -> {
                         val out = codec.getOutputBuffer(o)!!
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
@@ -278,11 +283,30 @@ class AudioSource(
         }
 
         fun finish(end: Instant, floor: Double): JSONObject {
-            queue(null, true)
-            drain(true)
-            runCatching { codec.stop() }; codec.release()
-            runCatching { muxer.stop() }; muxer.release()
-            part.renameTo(file)
+            var muxerStopOk = false
+            try {
+                queue(null, true)
+                drain(true)
+            } finally {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+                muxerStopOk = runCatching { muxer.stop() }.isSuccess
+                runCatching { muxer.release() }
+            }
+            if (!muxerStopOk || !part.exists() || part.length() <= 0L) {
+                runCatching { part.delete() }
+                throw java.io.IOException("녹음 파일 마무리 실패: ${part.name} (muxerStopOk=$muxerStopOk, bytes=${part.length()})")
+            }
+            if (!part.renameTo(file)) {
+                try {
+                    part.copyTo(file, overwrite = true)
+                    part.delete()
+                } catch (e: Exception) {
+                    runCatching { file.delete() }
+                    runCatching { part.delete() }
+                    throw java.io.IOException("녹음 파일 이름 변경 실패: ${part.name} -> ${file.name}", e)
+                }
+            }
             val md = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { s -> val b = ByteArray(1 shl 16); while (true) { val r = s.read(b); if (r <= 0) break; md.update(b, 0, r) } }
             val r = inRoute

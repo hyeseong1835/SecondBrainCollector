@@ -78,7 +78,8 @@ function onWifi(ctx, ev, keepBssid) {
   }
   const r = wifiRow(ev, keepBssid);
   if (c && c.ssid === ev.ssid) {
-    if (c.bssid !== r.bssid) { c.roams++; c.bssid = r.bssid; }
+    if (c.bssid != null && r.bssid != null && c.bssid !== r.bssid) { c.roams++; c.bssid = r.bssid; }
+    else if (c.bssid == null && r.bssid != null) { c.bssid = r.bssid; }
     r.roams = c.roams;
     ctx.span.update(c.id, r);
     return;
@@ -93,6 +94,7 @@ function onCell(ctx, ev) {
   if (ev.kind === "lost") {
     if (!c) return;
     ctx.span.close(c.id, ev.time); delete cell[ev.network];
+    if (signal.cellular && signal.cellular.conn === c.id) closeSignal(ctx, "cellular", ev.time);
     return;
   }
   const r = cellRow(ev);
@@ -112,12 +114,11 @@ function onDefault(ctx, ev) {
 
 export default {
   start(ctx) {
-    const keepBssid = ctx.settings.store_bssid !== false;
     ctx.on("network", ev => {
       settle(ctx, t(ev.time));
       if (ev.kind === "signal") return onSignal(ctx, ev);
       if (ev.kind === "default") return onDefault(ctx, ev);
-      if (ev.transport === "wifi") onWifi(ctx, ev, keepBssid);
+      if (ev.transport === "wifi") onWifi(ctx, ev, ctx.settings.store_bssid !== false);
       else if (ev.transport === "cellular") onCell(ctx, ev);
     });
     ctx.every("1m", () => settle(ctx, t(ctx.now())));

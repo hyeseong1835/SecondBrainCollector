@@ -75,12 +75,16 @@ public static class DiscordCall
                     var sessions = d.AudioSessionManager.Sessions;
                     for (int i = 0; i < sessions.Count; i++)
                     {
-                        var s = sessions[i];
+                        using var s = sessions[i];
                         if (s.IsSystemSoundsSession) continue;
                         var name = ProcessName((int)s.GetProcessID);
                         if (name is null || !Names.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
                         trace?.Invoke($"{(flow == DataFlow.Capture ? "입력" : "출력")} {d.FriendlyName}: {name}({s.GetProcessID}) {s.State}");
-                        if (s.State == AudioSessionState.AudioSessionStateActive) hit = true;
+                        if (s.State == AudioSessionState.AudioSessionStateActive)
+                        {
+                            hit = true;
+                            if (trace is null) break;
+                        }
                     }
                 }
                 catch { }

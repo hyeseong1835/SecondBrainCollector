@@ -124,7 +124,12 @@ public sealed class BluetoothSource : ISource
 
             List<Entry> connected;
             lock (_lock) connected = _entries.Values.Where(x => x.Connected).ToList();
-            foreach (var e in connected) await ReadBatteryAsync(e);
+            var queriedContainers = new HashSet<Guid>();
+            foreach (var e in connected)
+            {
+                if (e.Container is not { } cid || !queriedContainers.Add(cid)) continue;
+                await ReadBatteryAsync(e);
+            }
         }
         catch (Exception e) { _log?.Invoke($"[bluetooth] 기기 목록 읽기 실패: {e.Message}"); }
         finally { _refreshing.Release(); }
@@ -214,7 +219,10 @@ public sealed class BluetoothSource : ISource
         {
             var nodes = await DeviceInformation.FindAllAsync($"System.Devices.ContainerId:=\"{{{cid}}}\"", [BatteryKey], DeviceInformationKind.Device);
             foreach (var n in nodes)
-                if (n.Properties.TryGetValue(BatteryKey, out var v) && v is not null && int.TryParse(Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture), out var p) && p is >= 0 and <= 100) level = p;
+                if (n.Properties.TryGetValue(BatteryKey, out var v) && v is not null &&
+                    int.TryParse(Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture), out var p) &&
+                    p is >= 0 and <= 100 && (level is null || p < level.Value))
+                    level = p;
         }
         catch (Exception) { return; }
         if (level is null) return;

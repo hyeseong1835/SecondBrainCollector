@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "health",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "name": "건강",
   "min_host_version": 1,
   "platforms": [
@@ -228,6 +228,11 @@
         {
           "value": "sh_steps",
           "label": "걸음(삼성)",
+          "group": "활동·섭취"
+        },
+        {
+          "value": "sh_exercise",
+          "label": "운동(삼성)",
           "group": "활동·섭취"
         },
         {

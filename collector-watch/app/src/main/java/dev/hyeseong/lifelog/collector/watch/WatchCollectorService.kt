@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -95,7 +96,7 @@ class WatchCollectorService : Service() {
         if (running) return START_STICKY
 
         cfg = WatchConfig(this)
-        queue = PointQueue(this)
+        queue = PointQueue(this, cfg.device)
         queueCount = queue.count()
         backendLabel = if (cfg.enableHealthSensors) backend.modeLabel else "헬스 센서 비활성"
 
@@ -313,14 +314,19 @@ class WatchCollectorService : Service() {
 
     override fun onDestroy() {
         running = false
-        statusText = "꺼짐"
         windowJob?.cancel()
         uploadJob?.cancel()
         offbodyListener?.let { l -> runCatching { sensorManager?.unregisterListener(l) } }
         offbodyListener = null
         batteryReceiver?.let { r -> runCatching { unregisterReceiver(r) } }
         batteryReceiver = null
+        if (::queue.isInitialized) {
+            runCatching { flushSampleWindow() }
+        }
+        statusText = "꺼짐"
         backend.stop()
+        wakeUpload.close()
+        scope.cancel()
         super.onDestroy()
     }
 

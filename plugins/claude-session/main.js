@@ -16,11 +16,16 @@ export default {
     const root = ctx.settings.root || "~/.claude/projects";
     const scan = () => {
       const st = ctx.state.get("files") || {};
-      let changed = 0, used = 0, pending = false;
+      let changed = 0, stateDirty = false, used = 0, pending = false;
       for (const d of ctx.file.list(root, "*")) {
         if (!d.dir) continue;
         for (const f of ctx.file.list(d.path, "*.jsonl")) {     // 하위 폴더(서브에이전트)는 보지 않는다
           const s = st[f.path] || { next: 0, turns: 0 };
+          if (f.size < s.next) {
+            s.next = 0; s.turns = 0;
+            delete s.start; delete s.end;
+            st[f.path] = s; stateDirty = true;
+          }
           if (f.size <= s.next) continue;
           if (used >= BUDGET) { pending = true; continue; }
           let next = s.next;
@@ -41,14 +46,16 @@ export default {
             next = r.next;
           }
           if (next < f.size) pending = true;
-          s.next = next; st[f.path] = s;
+          if (next !== s.next) { s.next = next; stateDirty = true; }
+          st[f.path] = s;
           if (s.start && s.id) {
             ctx.span.put("session", { start: s.start, end: s.end, session_id: s.id, project: s.cwd || "", branch: s.branch || "", turns: s.turns, version: s.version || "" }, { key: s.id });
             changed++;
+            stateDirty = true;
           }
         }
       }
-      ctx.state.set("files", st);
+      if (stateDirty) ctx.state.set("files", st);
       if (changed) ctx.log("info", "세션 " + changed + "개 갱신, " + Math.round(used / 1024) + "KB 읽음" + (pending ? " (남은 파일은 다음 주기에)" : ""));
     };
     ctx.every("15s", scan);

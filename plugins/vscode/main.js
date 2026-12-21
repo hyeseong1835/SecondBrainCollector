@@ -13,8 +13,8 @@ export default {
       const st = ctx.state.get("scan") || { next: 0, cur: null };
       const f = ctx.file.stat(FILE);
       if (!f) return;
-      if (f.size < st.next) st.next = 0;            // 파일이 새로 만들어짐
-      let cur = st.cur, next = st.next, changed = false;
+      let cur = st.cur, next = st.next, changed = false, stateDirty = false;
+      if (f.size < next) { next = 0; stateDirty = true; }            // 파일이 새로 만들어짐
       while (next < f.size) {
         const r = ctx.file.read(FILE, { from: next, max: 1024 * 1024 });
         for (const line of r.text.split("\n")) {
@@ -22,20 +22,25 @@ export default {
           let ev; try { ev = JSON.parse(line); } catch (e) { continue; }
           const active = ev.focused && ev.file && ev.kind !== "blur" && ev.kind !== "stop";
           if (active) {
-            if (cur && cur.project === ev.project && cur.file === ev.file && cur.language === ev.language) { cur.end = ev.time; continue; }
-            if (cur) { put(cur); changed = true; }
+            if (cur && cur.project === ev.project && cur.file === ev.file && cur.language === ev.language) {
+              if (cur.end !== ev.time) { cur.end = ev.time; changed = true; stateDirty = true; }
+              continue;
+            }
+            if (cur) put(cur);
             cur = { start: ev.time, end: ev.time, project: ev.project, file: ev.file, language: ev.language };
+            changed = true; stateDirty = true;
           } else if (cur) {
-            cur.end = ev.time; put(cur); cur = null; changed = true;
+            cur.end = ev.time; put(cur); cur = null; changed = true; stateDirty = true;
           }
         }
         if (r.next <= next) break;
         next = r.next;
+        stateDirty = true;
       }
       // 확장이 죽어 하트비트가 끊긴 열린 구간은 마지막 시각에서 닫는다
-      if (cur && ctx.now() - new Date(cur.end) > STALE_MS) { put(cur); cur = null; changed = true; }
-      if (cur) put(cur);
-      ctx.state.set("scan", { next, cur });
+      if (cur && new Date(ctx.now()) - new Date(cur.end) > STALE_MS) { put(cur); cur = null; changed = true; stateDirty = true; }
+      if (cur && changed) put(cur);
+      if (stateDirty || changed) ctx.state.set("scan", { next, cur });
       if (changed) ctx.log("info", "편집 구간 갱신");
     };
     ctx.every("30s", scan);

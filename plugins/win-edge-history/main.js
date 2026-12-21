@@ -63,19 +63,44 @@ function hasExcludedKeyword(url, title, list) {
   return list.some(kw => hay.includes(kw));
 }
 
+let flushFn = null;
+
 export default {
   start(ctx) {
     const settings = ctx.settings || {};
     const excludeDomains = asList(settings.exclude_domains);
     const excludeKeywords = asList(settings.exclude_keywords);
-    const cursor = (ctx.state && ctx.state.get("cursor")) || {};
+    const cursor = { ...((ctx.state && ctx.state.get("cursor")) || {}) };
+    const rawIds = (ctx.state && ctx.state.get("cursor_ids")) || {};
+    const cursorIds = {};
+    for (const k of Object.keys(rawIds)) {
+      if (Array.isArray(rawIds[k])) cursorIds[k] = rawIds[k].slice();
+    }
+    let dirty = false;
+
+    const flush = () => {
+      if (!dirty) return;
+      dirty = false;
+      if (ctx.state && ctx.state.set) {
+        ctx.state.set("cursor", cursor);
+        ctx.state.set("cursor_ids", cursorIds);
+      }
+    };
+    flushFn = flush;
+    if (ctx.every) ctx.every("10s", flush);
 
     ctx.on("edge_history", ev => {
       if (!ev || !ev.time) return;
       const profile = String(ev.profile || "Default");
       const visitTimeUs = Number(ev.visit_time_us || 0);
       const lastUs = Number(cursor[profile] || 0);
-      if (visitTimeUs > 0 && visitTimeUs <= lastUs) return;
+      const visitId = ev.visit_id != null ? String(ev.visit_id) : null;
+      const seenAtLast = Array.isArray(cursorIds[profile]) ? cursorIds[profile] : [];
+
+      if (visitTimeUs > 0) {
+        if (visitTimeUs < lastUs) return;
+        if (visitTimeUs === lastUs && (visitId === null || seenAtLast.includes(visitId))) return;
+      }
 
       const url = maskUrl(ev.url);
       if (!url) return;
@@ -84,13 +109,18 @@ export default {
 
       if (visitTimeUs > lastUs) {
         cursor[profile] = visitTimeUs;
-        if (ctx.state && ctx.state.set) ctx.state.set("cursor", cursor);
+        cursorIds[profile] = visitId !== null ? [visitId] : [];
+        dirty = true;
+      } else if (visitTimeUs === lastUs && visitId !== null && !seenAtLast.includes(visitId)) {
+        const nextIds = seenAtLast.concat(visitId);
+        cursorIds[profile] = nextIds.length > 200 ? nextIds.slice(-200) : nextIds;
+        dirty = true;
       }
 
       if (isExcludedDomain(domain, excludeDomains)) return;
       if (hasExcludedKeyword(url, title, excludeKeywords)) return;
 
-      const key = ev.visit_id != null ? profile + ":" + ev.visit_id : undefined;
+      const key = visitId !== null ? profile + ":" + visitId : undefined;
       ctx.event.emit("visit", {
         time: ev.time,
         url,
@@ -102,5 +132,7 @@ export default {
       }, key ? { key } : undefined);
     });
   },
-  stop() {}
+  stop() {
+    if (flushFn) { flushFn(); flushFn = null; }
+  }
 };

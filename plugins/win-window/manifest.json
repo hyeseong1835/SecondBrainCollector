@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "win-window",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "포커스 창",
   "min_host_version": 1,
   "platforms": [
@@ -14,6 +14,10 @@
     {
       "id": "event:window",
       "required": true
+    },
+    {
+      "id": "event:power",
+      "required": false
     }
   ],
   "outputs": [

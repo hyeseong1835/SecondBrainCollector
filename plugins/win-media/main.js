@@ -1,18 +1,28 @@
-// 미디어 재생 수집기. media 소스. 재생 중인 동안 하나의 구간. 곡이 바뀌면 새 구간.
-let cur = null; // { id, app, title }
+// 미디어 재생 수집기. media 소스. 앱별로 재생 중인 동안 하나의 구간. 곡이 바뀌면 새 구간.
+const cur = {}; // app -> { id, title }
 export default {
   start(ctx) {
     ctx.on("media", ev => {
-      const same = cur && cur.app === ev.app && cur.title === ev.title;
+      const app = ev.app;
+      const c = cur[app];
       if (ev.playing) {
-        if (same) return;
-        if (cur) ctx.span.close(cur.id, ev.time);
-        cur = { id: ctx.span.open("media", { start: ev.time, app: ev.app, title: ev.title, artist: ev.artist, album: ev.album }), app: ev.app, title: ev.title };
-      } else if (cur && same) {
-        ctx.span.close(cur.id, ev.time);
-        cur = null;
+        if (c && c.title === ev.title) return;
+        if (c) ctx.span.close(c.id, ev.time);
+        cur[app] = {
+          id: ctx.span.open("media", { start: ev.time, app: ev.app, title: ev.title, artist: ev.artist, album: ev.album }),
+          title: ev.title
+        };
+      } else if (c) {
+        ctx.span.close(c.id, ev.time);
+        delete cur[app];
       }
     });
   },
-  stop(ctx) { if (cur) { ctx.span.close(cur.id, ctx.now()); cur = null; } }
+  stop(ctx) {
+    const now = ctx.now();
+    for (const app of Object.keys(cur)) {
+      ctx.span.close(cur[app].id, now);
+      delete cur[app];
+    }
+  }
 };

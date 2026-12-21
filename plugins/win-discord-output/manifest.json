@@ -1,7 +1,7 @@
 {
   "type": "collector",
   "id": "win-discord-output",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "name": "디스코드 출력 녹음 (Windows)",
   "min_host_version": 1,
   "platforms": [
@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "description": "디스코드가 소리를 내보내는 출력 장치(가상 케이블 등)를 상시 녹음한다. 소리가 있는 구간만 파일로 남긴다.",
+  "description": "디스코드 음성 통화 중(봇이 음성 채널에 없을 때) 디스코드가 소리를 내보내는 출력 장치(가상 케이블 등)를 녹음한다. 소리가 있는 구간만 파일로 남긴다.",
   "settings": [
     {
       "key": "output_device",

@@ -10,16 +10,18 @@ function makeHost(settings = {}, initialState = {}) {
   const events = [];
   const store = { ...initialState };
   let handler = null;
+  let timer = null;
   const ctx = {
     settings,
     on(src, fn) { assert.equal(src, "edge_history"); handler = fn; },
+    every(interval, fn) { if (interval === "10s") timer = fn; },
     event: { emit(out, row, opt) { assert.equal(out, "visit"); events.push({ row, opt }); } },
     state: {
       get(k) { return store[k]; },
       set(k, v) { store[k] = JSON.parse(JSON.stringify(v)); }
     }
   };
-  return { ctx, events, store, send: ev => handler(ev) };
+  return { ctx, events, store, send: ev => handler(ev), tick: () => timer && timer() };
 }
 
 test("방문 이벤트 저장 및 민감 쿼리 파라미터 마스킹", async () => {
@@ -63,16 +65,20 @@ test("exclude_domains(하위 도메인 포함) 및 exclude_keywords 필터", asy
   assert.equal(h.events[0].row.domain, "docs.example");
 });
 
-test("state 커서로 재시작 후 중복 방지", async () => {
+test("state 커서로 재시작 후 중복 방지 및 동일 시각 다른 visit_id 허용", async () => {
   const p = await load();
-  const h = makeHost({}, { cursor: { Default: 500 } });
+  const h = makeHost({}, { cursor: { Default: 500 }, cursor_ids: { Default: ["2"] } });
   p.start(h.ctx);
 
   h.send({ time: "2026-12-21T09:00:00Z", visit_id: 1, visit_time_us: 400, url: "https://a.com/", domain: "a.com", title: "old", profile: "Default" });
   h.send({ time: "2026-12-21T09:00:00Z", visit_id: 2, visit_time_us: 500, url: "https://a.com/", domain: "a.com", title: "same", profile: "Default" });
+  h.send({ time: "2026-12-21T09:00:00Z", visit_id: 22, visit_time_us: 500, url: "https://tie.com/", domain: "tie.com", title: "tie", profile: "Default" });
   h.send({ time: "2026-12-21T09:01:00Z", visit_id: 3, visit_time_us: 600, url: "https://b.com/", domain: "b.com", title: "new", profile: "Default" });
 
-  assert.equal(h.events.length, 1);
-  assert.equal(h.events[0].row.domain, "b.com");
+  assert.equal(h.events.length, 2);
+  assert.equal(h.events[0].row.domain, "tie.com");
+  assert.equal(h.events[1].row.domain, "b.com");
+  assert.equal(h.store.cursor.Default, 500);
+  p.stop(h.ctx);
   assert.equal(h.store.cursor.Default, 600);
 });

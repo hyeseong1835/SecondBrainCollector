@@ -4,7 +4,7 @@ const SPANS = ["steps", "steps_daily", "distance_daily", "active_kcal_daily", "t
 const POINTS = ["heart_rate", "spo2", "hrv", "body_temp", "weight"];
 // 삼성 헬스 Data SDK(read:shealth, 선택). 행 모양이 같아 start가 있으면 구간, 없으면 시점으로 넣는다. 기본은 Health Connect에 없는 것만.
 // 삼성 헬스는 수면을 Health Connect로 넘기지 않아 sh_sleep·sh_sleep_stage가 필요하다. sh_steps는 HC 일별 값이 없을 때 위젯이 쓴다
-const SHEALTH_DEFAULT = ["energy_score", "sleep_score", "sh_sleep", "sh_sleep_stage", "sh_steps", "skin_temperature", "active_time", "blood_pressure", "blood_glucose", "body_composition", "water", "nutrition", "nutrition_kcal", "sleep_apnea", "irregular_heart_rhythm", "steps_goal", "active_kcal_goal", "active_time_goal", "water_goal", "sleep_goal", "nutrition_goal"];
+const SHEALTH_DEFAULT = ["energy_score", "sleep_score", "sh_sleep", "sh_sleep_stage", "sh_steps", "sh_exercise", "skin_temperature", "active_time", "blood_pressure", "blood_glucose", "body_composition", "water", "nutrition", "nutrition_kcal", "sleep_apnea", "irregular_heart_rhythm", "steps_goal", "active_kcal_goal", "active_time_goal", "water_goal", "sleep_goal", "nutrition_goal"];
 // 삼성 헬스 시점 행의 숫자 extra(혈압 이완기·체지방 등)는 "지표.키" 시점으로 따로 남긴다. point 출력에는 extra 열이 없다.
 const EXTRA_UNIT = { diastolic: "mmHg", mean: "mmHg", pulse: "bpm", height: "cm", body_fat: "%", skeletal_muscle: "%", muscle_mass: "kg", body_fat_mass: "kg", fat_free_mass: "kg", skeletal_muscle_mass: "kg", total_body_water: "kg", bmi: "", bmr: "kcal" };
 const NAME = { steps_daily: "steps", distance_daily: "distance", active_kcal_daily: "active_kcal", total_kcal_daily: "total_kcal", floors_daily: "floors", resting_heart_rate_daily: "resting_heart_rate" };

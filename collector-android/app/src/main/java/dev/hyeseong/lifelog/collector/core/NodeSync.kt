@@ -282,14 +282,13 @@ class NodeSync(
     private fun syncRecordings() {
         val dir = AudioSource.dir(context)
         val now = System.currentTimeMillis()
-        val minAgeMs = cfg.recordingMinAgeMinutes.coerceAtLeast(1) * 60_000L // 설정된 최소 경과 시간(기본 2분) 이상 수정되지 않은 녹음만 대상
         val state = loadState()
         var changed = false
 
         if (dir.isDirectory) {
             // AudioSource는 .part에 인코딩한 뒤 닫힐 때 .m4a로 원자적 이름 변경하므로 .m4a는 즉시 업로드 가능
             val files = dir.walkTopDown()
-                .filter { it.isFile && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
+                .filter { it.isFile && it.length() > 0L && it.name.endsWith(".m4a", ignoreCase = true) && !it.name.endsWith(".part") }
                 .sortedByDescending { it.lastModified() }
                 .toList()
 
@@ -297,24 +296,32 @@ class NodeSync(
                 val rel = f.relativeTo(dir).path.replace('\\', '/')
                 val entry = state.optJSONObject(rel)
                 if (entry == null) {
-                    val sha = sha256(f)
-                    val ok = uploadAndVerify(f, rel, sha)
-                    if (ok) {
-                        state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()))
-                        changed = true
-                        log("녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                    runCatching {
+                        val sha = sha256(f)
+                        val ok = uploadAndVerify(f, rel, sha)
+                        if (ok) {
+                            state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()))
+                            changed = true
+                            log("녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                        }
+                    }.onFailure { e ->
+                        log("녹음 업로드 오류($rel): ${e.message}")
                     }
                 } else {
                     val hours = cfg.recordingDeleteHours
                     val verifiedAt = entry.optLong("verifiedAt", 0L)
                     if (hours >= 0 && verifiedAt > 0L && (now - verifiedAt) >= hours * 3_600_000L) {
                         val sha = entry.optString("sha256")
-                        if (sha.length == 64 && headExists(sha)) {
-                            if (f.delete()) {
-                                state.remove(rel)
-                                changed = true
-                                log("검증 완료 녹음 정리(${hours}시간 경과): $rel")
+                        runCatching {
+                            if (sha.length == 64 && headExists(sha)) {
+                                if (f.delete()) {
+                                    state.remove(rel)
+                                    changed = true
+                                    log("검증 완료 녹음 정리(${hours}시간 경과): $rel")
+                                }
                             }
+                        }.onFailure { e ->
+                            log("녹음 정리 확인 오류($rel): ${e.message}")
                         }
                     }
                 }
@@ -336,12 +343,16 @@ class NodeSync(
             for (f in callFiles) {
                 val rel = callRelPath(f)
                 if (state.optJSONObject(rel) != null) continue
-                val sha = sha256(f)
-                val ok = uploadAndVerify(f, rel, sha)
-                if (ok) {
-                    state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()).put("keepLocal", true))
-                    changed = true
-                    log("통화 녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                runCatching {
+                    val sha = sha256(f)
+                    val ok = uploadAndVerify(f, rel, sha)
+                    if (ok) {
+                        state.put(rel, JSONObject().put("sha256", sha).put("bytes", f.length()).put("verifiedAt", System.currentTimeMillis()).put("keepLocal", true))
+                        changed = true
+                        log("통화 녹음 업로드·검증 완료: $rel (${f.length()}B)")
+                    }
+                }.onFailure { e ->
+                    log("통화 녹음 업로드 오류($rel): ${e.message}")
                 }
             }
         }
@@ -379,7 +390,7 @@ class NodeSync(
             doOutput = true
             setFixedLengthStreamingMode(file.length())
             setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
-            setRequestProperty("Content-Type", "audio/mp4")
+            setRequestProperty("Content-Type", audioContentType(file))
         }
         try {
             file.inputStream().use { inp ->
@@ -400,6 +411,16 @@ class NodeSync(
             conn.disconnect()
         }
         return headExists(sha)
+    }
+
+    private fun audioContentType(file: File): String = when (file.extension.lowercase()) {
+        "m4a", "mp4" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "amr" -> "audio/amr"
+        "3gp" -> "audio/3gpp"
+        "ogg" -> "audio/ogg"
+        else -> "application/octet-stream"
     }
 
     private fun headExists(sha: String): Boolean {
