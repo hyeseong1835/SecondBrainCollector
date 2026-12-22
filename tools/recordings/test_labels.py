@@ -297,5 +297,23 @@ class RevertTests(Base):
         self.assertFalse(any("화자 라벨 반영 건너뜀" in x for x in logs))
 
 
+class ApiHeaderTests(unittest.TestCase):
+    def test_api_sets_user_agent_header(self):
+        import io, os, urllib.request
+        from unittest import mock
+        import analyze as A
+        seen = {}
+        def fake_urlopen(req, timeout=None):
+            seen["ua"] = req.get_header("User-agent")
+            seen["auth"] = req.get_header("Authorization")
+            return io.BytesIO(b'{"status":"ok"}')
+        with mock.patch.dict(os.environ, {"SECONDBRAIN_API": "https://api.test", "SECONDBRAIN_API_KEY": "k"}, clear=False), \
+             mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = A.api()("GET", "/health")
+        self.assertEqual(res, {"status": "ok"})
+        self.assertEqual(seen["ua"], "SecondBrainCollector/1.0")
+        self.assertEqual(seen["auth"], "Bearer k")
+
+
 if __name__ == "__main__":
     unittest.main()

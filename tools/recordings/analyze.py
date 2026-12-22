@@ -109,7 +109,8 @@ def api():
 
     def call(method, path, body=None):
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(base + path, data=data, method=method, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        req = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "SecondBrainCollector/1.0"})
         with urllib.request.urlopen(req, timeout=60) as r:
             t = r.read().decode("utf-8")
             return json.loads(t) if t else None
