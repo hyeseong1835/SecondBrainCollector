@@ -21,8 +21,8 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
- * 원격 업데이트 명령(`update_app`) 수신 시 서버에서 최신 APK를 다운로드하고
- * SHA-256 무결성 검증 후 1탭 설치 알림을 띄운다(수집기·모바일 모두 지원).
+ * 원격 업데이트 명령(`update_app`) 수신 시 수집기 APK를 다운로드하고
+ * SHA-256 무결성 검증 후 1탭 설치 알림을 띄운다(collector 전용).
  */
 object AppUpdater {
     private const val TAG = "AppUpdater"
@@ -31,17 +31,17 @@ object AppUpdater {
 
     fun handleUpdateCommand(context: Context, cfg: Config, nodeId: String, commandId: Long, rawApp: String) {
         val targetApp = rawApp.trim().lowercase().ifBlank { "collector" }
+        if (targetApp != "collector") {
+            ack(cfg, nodeId, commandId, false, "수집기 앱만 원격 업데이트 가능: $targetApp")
+            return
+        }
         if (!cfg.usesApi || cfg.apiKey.isBlank()) {
             ack(cfg, nodeId, commandId, false, "수집기 API 설정이 없습니다.")
             return
         }
         val base = cfg.apiUrl.trimEnd('/')
         val key = cfg.apiKey
-        val appLabel = when (targetApp) {
-            "mobile" -> "모바일 앱"
-            "collector" -> "수집기 앱"
-            else -> targetApp
-        }
+        val appLabel = "수집기 앱"
         try {
             val relListRaw = httpGetText("$base/api/releases", key)
             val arr = JSONArray(relListRaw)
@@ -97,7 +97,7 @@ object AppUpdater {
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "앱 업데이트", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "SecondBrain 모바일·수집기 APK 업데이트 준비 알림"
+                    description = "SecondBrain 수집기 APK 업데이트 준비 알림"
                 }
             )
         }

@@ -1,17 +1,12 @@
 package dev.hyeseong.lifelog.collector
 
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import dev.hyeseong.lifelog.collector.activity.ActivityStateClient
-import dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier
 import dev.hyeseong.lifelog.collector.core.*
 import dev.hyeseong.lifelog.collector.js.JsPlugin
 import dev.hyeseong.lifelog.collector.sources.*
@@ -19,10 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -35,9 +27,7 @@ import java.util.UUID
  */
 class CollectorService : Service() {
     companion object {
-        const val CHANNEL = "lifelog"
         const val ACTION_WAKE_SYNC = "dev.hyeseong.secondbrain.collector.ACTION_WAKE_SYNC"
-        const val ACTION_REFRESH_ACTIVITY_STATE = "dev.hyeseong.secondbrain.collector.ACTION_REFRESH_ACTIVITY_STATE"
         const val ACTION_SYNC_CALENDAR = "dev.hyeseong.secondbrain.collector.ACTION_SYNC_CALENDAR"
         @Volatile var running = false; private set
         @Volatile var status = "꺼짐"; private set
@@ -91,8 +81,6 @@ class CollectorService : Service() {
     private var nodeSyncJob: Job? = null
     private var nodeSync: NodeSync? = null
     private var calendarSync: CalendarSyncSource? = null
-    private var activityStateJob: Job? = null
-    private val activityWakeCh = Channel<Unit>(Channel.CONFLATED)
     private val tickers = ArrayList<Runnable>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -101,11 +89,6 @@ class CollectorService : Service() {
         if (intent?.action == ACTION_WAKE_SYNC && running) {
             log(this, "원격 명령 동기화 즉시 실행")
             nodeSync?.triggerNow()
-            return START_STICKY
-        }
-        if (intent?.action == ACTION_REFRESH_ACTIVITY_STATE && running) {
-            log(this, "활동 상태 상시 알림 즉시 갱신")
-            activityWakeCh.trySend(Unit)
             return START_STICKY
         }
         if (intent?.action == ACTION_SYNC_CALENDAR && running) {
@@ -124,16 +107,16 @@ class CollectorService : Service() {
         if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         micDegraded = false
         try {
-            ActivityStateNotifier.cancelStoppedAlert(this)
-            ActivityStateNotifier.cancelMicDegradedAlert(this)
-            startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), type)
+            CollectorNotifier.cancelStoppedAlert(this)
+            CollectorNotifier.cancelMicDegradedAlert(this)
+            startForeground(CollectorNotifier.NOTIFICATION_ID, CollectorNotifier.buildRunningNotification(this), type)
         }
         catch (e: Exception) {
             // 백그라운드(부팅)에서 location/health/microphone 종류가 거부되면 specialUse로 한 번 더
             micDegraded = granted(android.Manifest.permission.RECORD_AUDIO)
             log(this, "포그라운드 종류 $type 거부, specialUse로 재시도(micDegraded=$micDegraded): ${e.message}")
-            startForeground(ActivityStateNotifier.NOTIFICATION_ID, ActivityStateNotifier.buildInitialNotification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            if (micDegraded) ActivityStateNotifier.showMicDegradedAlert(this)
+            startForeground(CollectorNotifier.NOTIFICATION_ID, CollectorNotifier.buildRunningNotification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            if (micDegraded) CollectorNotifier.showMicDegradedAlert(this)
         }
         running = true
         startedAtIso = Instant.now().toString()
@@ -144,7 +127,7 @@ class CollectorService : Service() {
                 log(this@CollectorService, "시작 실패: $e")
                 lastError = e.message
                 status = "시작 실패: ${e.message}"
-                ActivityStateNotifier.showStoppedAlert(this@CollectorService, "수집 시작 실패: ${e.message}")
+                CollectorNotifier.showStoppedAlert(this@CollectorService, "수집 시작 실패: ${e.message}")
                 stopSelf()
             }
         }
@@ -185,7 +168,6 @@ class CollectorService : Service() {
             nodeSync = sync
             nodeSyncJob = scope.launch { sync.run() }
             if (cfg.usesApi) {
-                activityStateJob = scope.launch { runActivityStateLoop() }
                 calendarSync = CalendarSyncSource(
                     context = this@CollectorService,
                     cfg = cfg,
@@ -193,21 +175,6 @@ class CollectorService : Service() {
                     log = { log(this@CollectorService, it) },
                 ).also { it.start() }
             }
-        }
-    }
-
-    private suspend fun runActivityStateLoop() {
-        delay(2_000L)
-        while (running) {
-            try {
-                val cur = ActivityStateClient.fetchCurrent(cfg)
-                if (cur != null) ActivityStateNotifier.show(this@CollectorService, cur)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log(this@CollectorService, "활동 상태 알림 갱신 실패: ${e.message}")
-            }
-            withTimeoutOrNull(60_000L) { activityWakeCh.receive() }
         }
     }
 
@@ -352,7 +319,6 @@ class CollectorService : Service() {
         nodeSyncJob?.cancel()
         calendarSync?.stop()
         calendarSync = null
-        activityStateJob?.cancel()
         if (::queue.isInitialized) { log(this, "종료. 큐 남은 건수 ${queue.count()}"); queue.close() }
         queueCountProvider = null
         activeSources = emptyList()
@@ -361,26 +327,12 @@ class CollectorService : Service() {
         thread.quitSafely()
         status = "꺼짐"
         getSystemService(NotificationManager::class.java).apply {
-            cancel(ActivityStateNotifier.NOTIFICATION_ID)
-            cancel(ActivityStateNotifier.LEGACY_NOTIFICATION_ID)
+            cancel(CollectorNotifier.NOTIFICATION_ID)
+            cancel(CollectorNotifier.LEGACY_NOTIFICATION_ID)
         }
-        ActivityStateNotifier.cancelMicDegradedAlert(this)
-        ActivityStateNotifier.showStoppedAlert(this, "수집기가 중지되었습니다. 탭하거나 [수집 시작]을 누르세요.")
+        CollectorNotifier.cancelMicDegradedAlert(this)
+        CollectorNotifier.showStoppedAlert(this, "수집 서비스 종료 감지")
         super.onDestroy()
-    }
-
-    private fun notification(text: String): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL, "SecondBrain Collector", NotificationManager.IMPORTANCE_LOW))
-        val tapIntent = Intent(this, dev.hyeseong.lifelog.collector.ui.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pi = PendingIntent.getActivity(this, 0, tapIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
-            .setContentTitle("SecondBrain Collector")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .build()
     }
 
     // ---- JS → 호스트. 디스패처 스레드에서 불린다 ----
