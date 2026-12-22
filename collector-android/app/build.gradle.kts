@@ -34,8 +34,8 @@ android {
         applicationId = "dev.hyeseong.secondbrain.collector"
         minSdk = 31   // LocationManager.requestLocationUpdates(LocationRequest) API 31. 대상은 S26U(Android 16)
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.6.1"
+        versionCode = 9
+        versionName = "0.7.0"
         for (k in listOf("projectId", "senderId", "appId", "apiKey"))
             buildConfigField("String", "FCM_${k.uppercase()}", "\"${fcm[k] ?: ""}\"")
     }
