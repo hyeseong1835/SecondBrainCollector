@@ -52,9 +52,9 @@ class MainActivity : ComponentActivity() {
                 if (Config(this).autostart) startForegroundService(Intent(this, CollectorService::class.java))
             }, 800L)
         } else if (!CollectorService.running) {
-            dev.hyeseong.lifelog.collector.activity.ActivityStateNotifier.showStoppedAlert(
+            dev.hyeseong.lifelog.collector.CollectorNotifier.showStoppedAlert(
                 this,
-                "수집이 꺼져 있습니다. [수집 시작]을 눌러 켜세요."
+                "수집 중지 상태 · 탭하여 시작"
             )
         }
         setContent { MaterialTheme(colorScheme = CollectorDarkScheme) { App(this) } }

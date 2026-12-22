@@ -4,7 +4,6 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
@@ -46,7 +45,6 @@
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
-        <package android:name="dev.hyeseong.secondbrain" />
     </queries>
 
     <application
@@ -58,16 +56,6 @@
 >
 
         <activity android:name=".ui.MainActivity" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <!-- 휴대폰 대시보드: 컴퓨터와 같은 렌더러를 쓰는 별도 아이콘(같은 앱이라 수집기의 DB 연결을 같이 쓴다) -->
-        <activity android:name=".dashboard.DashboardActivity" android:exported="true" android:label="SecondBrain Dashboard"
-            android:icon="@android:drawable/ic_menu_gallery" android:taskAffinity="dev.hyeseong.secondbrain.dashboard"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -100,15 +88,8 @@
         </service>
 
         <receiver
-            android:name=".activity.ActivityStateActionReceiver"
+            android:name=".CollectorActionReceiver"
             android:exported="false" />
-        <activity
-            android:name=".activity.ActivityStateActionActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Health Connect 권한 화면의 개인정보 안내 -->
         <activity android:name=".ui.PrivacyActivity" android:exported="true">
