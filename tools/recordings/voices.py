@@ -409,25 +409,51 @@ def add_unknown(store: Store, file: str, at: str | None, source: str, unnamed: d
 
 
 def recluster(store: Store, threshold=UNKNOWN_SAME) -> int:
-    """모르는 화자 묶음을 처음부터 다시(평균 연결 응집, 같은 녹음끼리는 합치지 않음). 기준을 바꿨을 때 쓴다. → 묶음 수"""
+    """모르는 화자 묶음을 처음부터 다시(무리 중심 벡터 코사인 유사도 응집, 같은 녹음끼리는 합치지 않음). 기준을 바꿨을 때 쓴다. → 묶음 수"""
     idx = [i for i, s in enumerate(store.samples) if s["person"] is None]
+    n = len(idx)
+    if n == 0:
+        store.next_cluster = 1
+        return 0
     groups = [[i] for i in idx]
+    sums = store.emb[idx].astype(np.float64, copy=True)
+    norms = np.linalg.norm(sums, axis=1, keepdims=True)
+    centroids = np.divide(sums, norms, out=np.zeros_like(sums), where=norms > 0)
+    fmap = {}
+    fids = np.array([fmap.setdefault(store.samples[i].get("file"), len(fmap)) for i in idx])
+    conflict = (fids[:, None] == fids[None, :])
+    np.fill_diagonal(conflict, True)
+    sim = centroids @ centroids.T
+    sim[conflict] = -np.inf
+    sim[np.tril_indices(n)] = -np.inf
+    alive = np.ones(n, dtype=bool)
     while True:
-        best = (threshold, None)
-        for a in range(len(groups)):
-            for b in range(a + 1, len(groups)):
-                fa = {store.samples[i].get("file") for i in groups[a]}
-                if fa & {store.samples[i].get("file") for i in groups[b]}: continue
-                x = float(unit(store.emb[groups[a]].mean(axis=0)) @ unit(store.emb[groups[b]].mean(axis=0)))
-                if x >= best[0]: best = (x, (a, b))
-        if best[1] is None: break
-        a, b = best[1]
-        groups[a] += groups.pop(b)
+        a, b = divmod(int(np.argmax(sim)), n)
+        if not (sim[a, b] >= threshold):
+            break
+        groups[a] += groups[b]
+        groups[b] = []
+        sums[a] += sums[b]
+        na = float(np.linalg.norm(sums[a]))
+        centroids[a] = sums[a] / na if na > 0 else np.zeros(sums.shape[1], dtype=np.float64)
+        conflict[a, :] |= conflict[b, :]
+        conflict[:, a] |= conflict[:, b]
+        alive[b] = False
+        row = centroids @ centroids[a]
+        row[conflict[a] | ~alive] = -np.inf
+        sim[b, :] = -np.inf
+        sim[:, b] = -np.inf
+        if a + 1 < n:
+            sim[a, a + 1:] = row[a + 1:]
+        if a > 0:
+            sim[:a, a] = row[:a]
     store.next_cluster = 1
-    for g in groups:
-        for i in g: store.samples[i]["cluster"] = store.next_cluster
+    alive_groups = [g for g in groups if g]
+    for g in alive_groups:
+        for i in g:
+            store.samples[i]["cluster"] = store.next_cluster
         store.next_cluster += 1
-    return len(groups)
+    return len(alive_groups)
 
 
 def unknown_groups(store: Store, min_files=2) -> list:
