@@ -240,6 +240,83 @@ class UnknownTests(unittest.TestCase):
         self.assertEqual(V.recluster(self.store), 1)
         self.assertEqual(len(V.unknown_groups(self.store)[0]["files"]), 3)
 
+    def test_recluster_edge_cases_and_conflicts(self):
+        # 빈 저장소
+        self.assertEqual(V.recluster(self.store), 0)
+        self.assertEqual(self.store.next_cluster, 1)
+        # 단일 표본
+        self.add("solo", 화자1=self.roommate)
+        self.assertEqual(V.recluster(self.store), 1)
+        self.assertEqual(self.store.samples[0]["cluster"], 1)
+        self.assertEqual(self.store.next_cluster, 2)
+        # 같은 파일 충돌 전파 + 영벡터 + None 파일 충돌
+        self.store = V.Store(Path(tempfile.gettempdir()) / "never-saved")
+        v1, v2, v3 = voice(), voice(), voice()
+        self.store.add(v1, person=None, source="phone", file="f1", sec=10, label="화자1", cluster=None)
+        self.store.add(v2, person=None, source="phone", file="f1", sec=10, label="화자2", cluster=None)
+        self.store.add(near(v1, 0.99), person=None, source="phone", file="f2", sec=10, label="화자1", cluster=None)
+        self.store.add(near(v2, 0.99), person=None, source="phone", file="f3", sec=10, label="화자1", cluster=None)
+        self.store.add(np.zeros(V.DIM, dtype=np.float32), person=None, source="phone", file="fz", sec=10, label="화자1", cluster=None)
+        self.store.add(v3, person=None, source="phone", file=None, sec=10, label="화자1", cluster=None)
+        self.store.add(v3, person=None, source="phone", file=None, sec=10, label="화자2", cluster=None)
+        # 낮은 threshold에서도 같은 파일(f1·None)은 합쳐지지 않아야 함
+        k = V.recluster(self.store, threshold=0.3)
+        clusters = [s["cluster"] for s in self.store.samples]
+        self.assertNotEqual(clusters[0], clusters[1])
+        self.assertNotEqual(clusters[5], clusters[6])
+        self.assertEqual(clusters[0], clusters[2])
+        self.assertEqual(clusters[1], clusters[3])
+        self.assertEqual(len({clusters[4]} & set(clusters[:4] + clusters[5:])), 0)
+        self.assertEqual(self.store.next_cluster, k + 1)
+        # 등록된 사람 표본은 건드리지 않음
+        self.store.add(v1, person="엄마", source="call", file="c1", sec=20)
+        self.assertEqual(V.recluster(self.store, threshold=0.75), sum(1 for s in self.store.samples if s["person"] is None) - 2)
+        self.assertEqual(self.store.samples[-1]["person"], "엄마")
+
+    def test_recluster_matches_naive_and_is_fast(self):
+        import time
+        def naive(store, threshold):
+            idx = [i for i, s in enumerate(store.samples) if s["person"] is None]
+            groups = [[i] for i in idx]
+            while True:
+                best = (threshold, None)
+                for a in range(len(groups)):
+                    for b in range(a + 1, len(groups)):
+                        fa = {store.samples[i].get("file") for i in groups[a]}
+                        if fa & {store.samples[i].get("file") for i in groups[b]}: continue
+                        x = float(V.unit(store.emb[groups[a]].mean(axis=0)) @ V.unit(store.emb[groups[b]].mean(axis=0)))
+                        if x >= best[0]: best = (x, (a, b))
+                if best[1] is None: break
+                a, b = best[1]
+                groups[a] += groups.pop(b)
+            return sorted(sorted(g) for g in groups)
+
+        rng = np.random.default_rng(42)
+        bases = [voice() for _ in range(5)]
+        for i in range(40):
+            base = bases[i % len(bases)]
+            noise = rng.standard_normal(V.DIM).astype(np.float32)
+            noise -= base * float(base @ noise)
+            vec = V.unit(base * 0.8 + V.unit(noise) * 0.6)
+            self.store.add(vec, person=None, source="phone", file=f"r{i // 2}", sec=15, label=f"화자{i % 2 + 1}", cluster=None)
+        expected = naive(self.store, 0.68)
+        V.recluster(self.store, 0.68)
+        by_c = {}
+        for i, s in enumerate(self.store.samples):
+            by_c.setdefault(s["cluster"], []).append(i)
+        self.assertEqual(sorted(sorted(g) for g in by_c.values()), expected)
+
+        # 500개 규모 성능 확인(예전 O(N^3)는 20분 이상)
+        big = V.Store(Path(tempfile.gettempdir()) / "never-saved")
+        for i in range(500):
+            base = bases[i % len(bases)]
+            noise = rng.standard_normal(V.DIM).astype(np.float32)
+            vec = V.unit(base * 0.8 + V.unit(noise) * 0.6)
+            big.add(vec, person=None, source="phone", file=f"f{i // 2}", sec=10, label=f"화자{i % 2 + 1}", cluster=None)
+        t0 = time.perf_counter()
+        V.recluster(big, 0.75)
+        self.assertLess(time.perf_counter() - t0, 5.0)
+
 
 class ApplyTests(unittest.TestCase):
     def test_dry_run_does_not_write(self):
