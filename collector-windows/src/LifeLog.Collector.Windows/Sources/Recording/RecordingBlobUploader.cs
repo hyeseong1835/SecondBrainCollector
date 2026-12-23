@@ -21,15 +21,17 @@ public sealed class RecordingBlobUploader : IDisposable
         ("laptop_mic", LaptopMicSource.Folder, "laptop-mic"),
         ("discord_output", DiscordOutputSource.Folder, "discord-output"),
         ("discord_bot", DiscordBotSource.Folder, "discord-bot"),
+        ("pc_app_call", PcAppCallSource.Folder, "pc-app-call"),
     ];
 
     readonly Config _cfg;
     readonly Action<string> _log;
     readonly string _statePath;
-    readonly Channel<(string Folder, string Device, string Rel, string? Sha256)> _ch =
-        Channel.CreateUnbounded<(string, string, string, string?)>(new UnboundedChannelOptions { SingleReader = true });
+    readonly Channel<(string Folder, string Device, string Rel, string? Sha256, bool? NeedsDenoise)> _ch =
+        Channel.CreateUnbounded<(string, string, string, string?, bool?)>(new UnboundedChannelOptions { SingleReader = true });
     readonly SemaphoreSlim _gate = new(1, 1);
     readonly Dictionary<string, UploadEntry> _state = new(StringComparer.Ordinal);
+    readonly Dictionary<string, DateTime> _sessionUploaded = new(StringComparer.Ordinal);
     bool _stateLoaded;
 
     public RecordingBlobUploader(Config cfg, Action<string> log)
@@ -49,12 +51,12 @@ public sealed class RecordingBlobUploader : IDisposable
         return null;
     }
 
-    public void NotifySegment(string sourceId, string rel, string? sha256 = null)
+    public void NotifySegment(string sourceId, string rel, string? sha256 = null, bool? needsDenoise = null)
     {
         var mapped = MapSource(sourceId);
         if (mapped is null || string.IsNullOrWhiteSpace(rel)) return;
         var normRel = rel.Replace('\\', '/').TrimStart('/');
-        _ch.Writer.TryWrite((mapped.Value.Folder, mapped.Value.Device, normRel, sha256));
+        _ch.Writer.TryWrite((mapped.Value.Folder, mapped.Value.Device, normRel, sha256, needsDenoise));
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -88,7 +90,7 @@ public sealed class RecordingBlobUploader : IDisposable
         {
             await foreach (var item in _ch.Reader.ReadAllAsync(ct))
             {
-                await UploadWithLockAsync(http, item.Folder, item.Device, item.Rel, item.Sha256, ct);
+                await UploadWithLockAsync(http, item.Folder, item.Device, item.Rel, item.Sha256, item.NeedsDenoise, ct);
             }
         }
         catch (OperationCanceledException) { }
@@ -138,12 +140,70 @@ public sealed class RecordingBlobUploader : IDisposable
             {
                 if (ct.IsCancellationRequested) break;
                 var rel = Path.GetRelativePath(dir, f.FullName).Replace('\\', '/');
-                await UploadWithLockAsync(http, folder, device, rel, null, ct);
+                await UploadWithLockAsync(http, folder, device, rel, null, null, ct);
             }
+        }
+        await ScanDiscordSessionsAsync(http, cutoff, ct);
+    }
+
+    async Task ScanDiscordSessionsAsync(HttpClient http, DateTime cutoff, CancellationToken ct)
+    {
+        var dir = Path.Combine(RecordingPaths.Root, DiscordBotSource.Folder);
+        if (!Directory.Exists(dir)) return;
+        IEnumerable<FileInfo> sessions;
+        try
+        {
+            sessions = new DirectoryInfo(dir)
+                .EnumerateFiles($"*{DiscordSessionLog.Suffix}", SearchOption.AllDirectories)
+                .Where(f => f.LastWriteTimeUtc >= cutoff && f.Length > 0);
+        }
+        catch { return; }
+
+        foreach (var fi in sessions)
+        {
+            if (ct.IsCancellationRequested) break;
+            var rel = Path.GetRelativePath(dir, fi.FullName).Replace('\\', '/');
+            if (_sessionUploaded.TryGetValue(rel, out var lastMtime) && lastMtime >= fi.LastWriteTimeUtc) continue;
+            try
+            {
+                var raw = await File.ReadAllTextAsync(fi.FullName, ct);
+                using var doc = JsonDocument.Parse(raw);
+                var root = doc.RootElement;
+                string? Str(string prop, string? sub = null)
+                {
+                    if (!root.TryGetProperty(prop, out var el)) return null;
+                    if (sub is not null)
+                        return el.ValueKind == JsonValueKind.Object && el.TryGetProperty(sub, out var se) && se.ValueKind == JsonValueKind.String ? se.GetString() : null;
+                    return el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+                }
+                var audioFiles = new List<string>();
+                if (root.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Array)
+                    foreach (var f in filesEl.EnumerateArray())
+                        if (f.TryGetProperty("file", out var fn) && fn.ValueKind == JsonValueKind.String && fn.GetString() is { Length: > 0 } fv)
+                            audioFiles.Add(fv);
+                var body = JsonSerializer.Serialize(new
+                {
+                    device = "discord-bot",
+                    sessionFile = rel,
+                    guildId = Str("guild", "id"),
+                    guildName = Str("guild", "name"),
+                    channelId = Str("channel", "id"),
+                    channelName = Str("channel", "name"),
+                    topic = Str("channel", "topic"),
+                    startedAt = Str("start") ?? DateTimeOffset.UtcNow.ToString("o"),
+                    endedAt = Str("end"),
+                    sessionJson = root,
+                    audioFiles,
+                });
+                using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+                using var resp = await http.PostAsync("/api/audio-artifacts/discord-session", content, ct);
+                if (resp.IsSuccessStatusCode) _sessionUploaded[rel] = fi.LastWriteTimeUtc;
+            }
+            catch { }
         }
     }
 
-    async Task UploadWithLockAsync(HttpClient http, string folder, string device, string rel, string? knownSha, CancellationToken ct)
+    async Task UploadWithLockAsync(HttpClient http, string folder, string device, string rel, string? knownSha, bool? needsDenoise, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -160,7 +220,9 @@ public sealed class RecordingBlobUploader : IDisposable
                     $"&device={Uri.EscapeDataString(device)}" +
                     $"&file={Uri.EscapeDataString(rel)}" +
                     $"&name={Uri.EscapeDataString(fi.Name)}" +
-                    $"&sha256={Uri.EscapeDataString(sha)}";
+                    $"&sha256={Uri.EscapeDataString(sha)}" +
+                    $"&sourceId={Uri.EscapeDataString(device == "discord-bot" || device == "discord-output" ? "discord" : device)}" +
+                    (needsDenoise is { } nd ? $"&needsDenoise={(nd ? "true" : "false")}" : "");
 
             await using var fs = File.OpenRead(abs);
             using var content = new StreamContent(fs);
