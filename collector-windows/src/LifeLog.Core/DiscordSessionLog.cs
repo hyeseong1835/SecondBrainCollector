@@ -40,12 +40,16 @@ public sealed class DiscordSessionLog
 
     private readonly object _gate = new();
     private string _guildName, _channelName;
+    private string? _channelTopic;
     private readonly Dictionary<string, DiscordUserInfo> _users = new();
     private readonly Dictionary<string, DiscordVoiceFlags> _in = new();   // 지금 채널에 있는 사람 → 상태
     private readonly HashSet<string> _seen = new();                       // 세션에 한 번이라도 나온 사람(이름 이벤트를 받을 사람)
     private readonly List<JsonObject> _events = new();
     private readonly List<(DateTimeOffset Start, DateTimeOffset? End, string[] Users)> _presence = new();
     private readonly List<(string File, string User, DateTimeOffset Start, DateTimeOffset End)> _files = new();
+    private readonly Dictionary<string, DateTimeOffset> _speakingOpen = new();
+    private readonly List<(string User, DateTimeOffset Start, DateTimeOffset End)> _speakingSpans = new();
+    private readonly List<(DateTimeOffset At, string User, string? Activity)> _activities = new();
     private bool _dirty = true;
 
     public DiscordSessionLog(string guildId, string guildName, string channelId, string channelName, string? botUserId, string? targetUserId,
@@ -152,6 +156,55 @@ public sealed class DiscordSessionLog
         }
     }
 
+    /// <summary>채널 토픽 기록(맥락 정보).</summary>
+    public void SetChannelTopic(string? topic)
+    {
+        lock (_gate)
+        {
+            var next = string.IsNullOrWhiteSpace(topic) ? null : topic.Trim();
+            if (next == _channelTopic) return;
+            _channelTopic = next; _dirty = true;
+        }
+    }
+
+    /// <summary>참가자 활동(게임·앱 등) 기록.</summary>
+    public void SetActivity(DateTimeOffset at, string userId, string? activityName)
+    {
+        if (userId == BotUserId) return;
+        lock (_gate)
+        {
+            if (End is not null) return;
+            var name = string.IsNullOrWhiteSpace(activityName) ? null : activityName.Trim();
+            _activities.Add((at, userId, name));
+            _dirty = true;
+        }
+    }
+
+    /// <summary>말하기 시작(음성 패킷 수신 → CPU 화자 분리 생략용 타임라인).</summary>
+    public void SpeakingStart(DateTimeOffset at, string userId)
+    {
+        if (userId == BotUserId) return;
+        lock (_gate)
+        {
+            if (End is not null || _speakingOpen.ContainsKey(userId)) return;
+            _seen.Add(userId);
+            _speakingOpen[userId] = at;
+            _dirty = true;
+        }
+    }
+
+    /// <summary>말하기 종료.</summary>
+    public void SpeakingEnd(DateTimeOffset at, string userId)
+    {
+        lock (_gate)
+        {
+            if (!_speakingOpen.Remove(userId, out var started)) return;
+            var end = at < started ? started : at;
+            _speakingSpans.Add((userId, started, end));
+            _dirty = true;
+        }
+    }
+
     /// <summary>세션 끝(봇이 나옴). 남아 있던 사람은 leave 없이 presence 끝 = 세션 끝.</summary>
     public void Close(DateTimeOffset at)
     {
@@ -159,6 +212,9 @@ public sealed class DiscordSessionLog
         {
             if (End is not null) return;
             End = at;
+            foreach (var (uid, started) in _speakingOpen)
+                _speakingSpans.Add((uid, started, at < started ? started : at));
+            _speakingOpen.Clear();
             var last = _presence[^1];
             _presence[^1] = (last.Start, at, last.Users);
             _dirty = true;
@@ -211,7 +267,7 @@ public sealed class DiscordSessionLog
             {
                 ["kind"] = Kind, ["schema"] = Schema, ["id"] = Id,
                 ["guild"] = new JsonObject { ["id"] = GuildId, ["name"] = _guildName },
-                ["channel"] = new JsonObject { ["id"] = ChannelId, ["name"] = _channelName },
+                ["channel"] = new JsonObject { ["id"] = ChannelId, ["name"] = _channelName, ["topic"] = _channelTopic },
                 ["bot_user_id"] = BotUserId, ["target_user_id"] = TargetUserId,
                 ["start"] = Iso(Start), ["end"] = End is { } e ? Iso(e) : null,
                 ["users"] = users,
@@ -220,6 +276,14 @@ public sealed class DiscordSessionLog
                 {
                     ["start"] = Iso(p.Start), ["end"] = p.End is { } pe ? Iso(pe) : null,
                     ["user_ids"] = new JsonArray(p.Users.Select(u => (JsonNode)JsonValue.Create(u)!).ToArray()),
+                }).ToArray()),
+                ["speaking_spans"] = new JsonArray(_speakingSpans.Select(s => (JsonNode)new JsonObject
+                {
+                    ["user_id"] = s.User, ["start"] = Iso(s.Start), ["end"] = Iso(s.End),
+                }).ToArray()),
+                ["activities"] = new JsonArray(_activities.Select(a => (JsonNode)new JsonObject
+                {
+                    ["at"] = Iso(a.At), ["user_id"] = a.User, ["activity"] = a.Activity,
                 }).ToArray()),
                 ["files"] = new JsonArray(_files.Select(f => (JsonNode)new JsonObject
                 {

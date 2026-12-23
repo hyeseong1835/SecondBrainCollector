@@ -11,7 +11,9 @@ namespace LifeLog.Collector.Windows.Sources.Recording;
 /// - 파일 하나가 끝날 때마다 { start, end, file, bytes, sha256, codec, duration_ms, mean_db, peak_db, floor_db }를 낸다.
 ///   <c>extra</c>가 있으면 그 열을 더한다(laptop_mic: 녹음에 쓴 입력 장치 input_device_*).
 /// </summary>
-public sealed class Segmenter(string folder, string tag, Action<Dictionary<string, object?>> emit, Action<string> log, Func<DateTimeOffset>? clock = null, Func<Dictionary<string, object?>>? extra = null)
+public sealed class Segmenter(
+    string folder, string tag, Action<Dictionary<string, object?>> emit, Action<string> log,
+    Func<DateTimeOffset>? clock = null, Func<Dictionary<string, object?>>? extra = null, string denoiseHint = "auto")
 {
     public const int Frame = M4aWriter.Rate / 20;       // 50ms
     const double StartDb = 10, KeepDb = 6;
@@ -65,7 +67,7 @@ public sealed class Segmenter(string folder, string tag, Action<Dictionary<strin
     {
         var s = _seg!;
         _seg = null;
-        try { var row = s.Finish(Now, _floor); if (extra is not null) foreach (var (k, v) in extra()) row[k] = v; emit(row); }
+        try { var row = s.Finish(Now, _floor, denoiseHint); if (extra is not null) foreach (var (k, v) in extra()) row[k] = v; emit(row); }
         catch (Exception e) { log($"[{tag}] 파일 마무리 실패 {s.Rel}: {e.Message}"); }
     }
 
@@ -88,16 +90,20 @@ public sealed class Segmenter(string folder, string tag, Action<Dictionary<strin
 
         public void Write(short[] f, double db) { Frames++; _sumDb += db; if (db > _peak) _peak = db; _w.Write(f); }
 
-        public Dictionary<string, object?> Finish(DateTimeOffset end, double floor)
+        public Dictionary<string, object?> Finish(DateTimeOffset end, double floor, string denoiseHint = "auto")
         {
             try
             {
                 var (bytes, sha) = _w.Finish();
+                var meanDb = Frames > 0 ? _sumDb / Frames : -120.0;
+                var floorDb = (_floorAtStart + floor) / 2;
+                var needsDenoise = RecordingSourceConfig.ComputeNeedsDenoise(denoiseHint, meanDb, floorDb);
                 return new()
                 {
                     ["start"] = Start.UtcDateTime, ["end"] = end.UtcDateTime, ["file"] = Rel, ["bytes"] = bytes, ["sha256"] = sha,
                     ["codec"] = M4aWriter.Codec, ["duration_ms"] = _w.DurationMs,
-                    ["mean_db"] = Frames > 0 ? _sumDb / Frames : -120.0, ["peak_db"] = _peak, ["floor_db"] = (_floorAtStart + floor) / 2,
+                    ["mean_db"] = meanDb, ["peak_db"] = _peak, ["floor_db"] = floorDb,
+                    ["needs_denoise"] = needsDenoise,
                 };
             }
             catch { _w.Abort(); throw; }

@@ -404,8 +404,10 @@ public sealed class DiscordBotSource : ISource
             if (t is null)
             {
                 if (_guildId is not ulong g || _channelId is not ulong ch) return;
-                try { t = _tracks[userId] = new Track(userId, g, ch, now.AddMilliseconds(-pcm.Length * 1000.0 / Rate), _session); }
+                var segStart = now.AddMilliseconds(-pcm.Length * 1000.0 / Rate);
+                try { t = _tracks[userId] = new Track(userId, g, ch, segStart, _session); }
                 catch (Exception e) { _log($"[discord-bot] 파일을 열지 못함: {e.Message}"); return; }
+                _session?.SpeakingStart(segStart, userId.ToString());
                 EnsureName(userId);
             }
             t.Write(pcm, now);
@@ -436,6 +438,7 @@ public sealed class DiscordBotSource : ISource
             var (gName, chName) = Names(t.GuildId, t.ChannelId);
             if (t.Session is { } ss)
             {
+                ss.SpeakingEnd(end, uid);
                 ss.File(t.Rel, uid, t.Start, end);
                 if (who is not null) ss.Name(end, uid, who);           // 파일로 처음 나온 사람도 이름을 남긴다
                 if (ss.End is not null) WriteSession(ss);              // 세션이 먼저 닫혔으면(늦게 끝난 파일) 여기서 다시 쓴다
