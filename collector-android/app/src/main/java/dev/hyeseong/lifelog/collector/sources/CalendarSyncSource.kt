@@ -389,12 +389,50 @@ class CalendarSyncSource(
                 .put("events", evArr)
         }
 
+        internal fun filterManagedCalendars(
+            calendars: List<DeviceCalendar>,
+            managedGoogleIds: Set<String>,
+        ): List<DeviceCalendar> =
+            if (managedGoogleIds.isEmpty()) calendars
+            else calendars.filterNot { it.id.toString() in managedGoogleIds }
+
+        private fun fetchManagedGoogleCalendarIds(cfg: Config): Set<String> {
+            return runCatching {
+                val base = cfg.apiUrl.trimEnd('/')
+                val conn = (URL("$base/api/calendar/external/managed").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return emptySet()
+                    val text = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val root = JSONObject(text)
+                    if (!root.optBoolean("oauthConfigured", false)) return emptySet()
+                    val arr = root.optJSONArray("calendarIds") ?: return emptySet()
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            val id = arr.optString(i).trim()
+                            if (id.isNotEmpty()) add(id)
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(emptySet())
+        }
+
         suspend fun syncOnce(context: Context, cfg: Config): CalendarSyncResult = withContext(Dispatchers.IO) {
             if (!cfg.usesApi) throw IllegalStateException("API 모드가 설정되지 않았습니다")
             if (!hasPermission(context)) throw IllegalStateException("캘린더 읽기 권한이 없습니다")
 
             val allCals = listCalendars(context)
-            val selected = allCals.filter { cfg.isCalendarSelected(it.id, it.visible) }
+            val managedIds = fetchManagedGoogleCalendarIds(cfg)
+            val selected = filterManagedCalendars(
+                allCals.filter { cfg.isCalendarSelected(it.id, it.visible) },
+                managedIds,
+            )
             val selectedMap = selected.associateBy { it.id }
             val (windowStart, windowEnd, events) = queryInstances(context, selectedMap)
             val payload = buildSyncPayload(
