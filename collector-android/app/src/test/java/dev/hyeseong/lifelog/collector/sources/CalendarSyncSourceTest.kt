@@ -96,4 +96,16 @@ class CalendarSyncSourceTest {
         assertTrue(firstEv.getBoolean("isFamily"))
         assertTrue(firstEv.getBoolean("allDay"))
     }
+
+    @Test
+    fun excludes_server_managed_two_way_google_calendars_and_keeps_local() {
+        val cals = listOf(
+            DeviceCalendar(15L, "혜성 일정", "hyeseong1835@gmail.com", "com.google", "hyeseong1835@gmail.com", "#A1877E", true, false, false),
+            DeviceCalendar(13L, "예진 일정", "hyeseong1835@gmail.com", "com.google", "yejin@gmail.com", "#4CB7C5", true, false, false),
+            DeviceCalendar(3L, "공휴일", "local.samsungholiday", "local.samsungholiday", "", "#D75F64", true, true, false),
+        )
+        val filtered = CalendarSyncSource.filterManagedCalendars(cals, setOf("15"))
+        assertEquals(listOf(13L, 3L), filtered.map { it.id })
+        assertEquals(cals, CalendarSyncSource.filterManagedCalendars(cals, emptySet()))
+    }
 }
