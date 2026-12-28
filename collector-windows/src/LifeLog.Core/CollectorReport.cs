@@ -19,6 +19,7 @@ public sealed class CollectorSnapshot
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset WrittenAt { get; set; }
     public string? Version { get; set; }
+    public string? Commit { get; set; }
     public string? Device { get; set; }
     public bool Api { get; set; }
     public long QueueCount { get; set; }

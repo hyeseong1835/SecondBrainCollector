@@ -91,4 +91,15 @@ class NodeReportTest {
         assertEquals("l5", l.first().msg)
         assertFalse(l.any { it.msg == "l4" })
     }
+
+    @Test fun attachVersion_adds_collector_entry_and_preserves_existing() {
+        val meta = JSONObject().put("collector", JSONObject().put("appVersion", "0.7.0"))
+        NodeReport.attachVersion(meta, "collector", "0.7.0", 9)
+        NodeReport.attachVersion(meta, "desktop", "0.8.0", commit = "abc1234")
+        val versions = meta.getJSONObject("versions")
+        assertEquals("0.7.0", versions.getJSONObject("collector").getString("versionName"))
+        assertEquals(9, versions.getJSONObject("collector").getInt("versionCode"))
+        assertEquals("abc1234", versions.getJSONObject("desktop").getString("commit"))
+        assertTrue(meta.has("collector"))
+    }
 }

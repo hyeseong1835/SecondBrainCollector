@@ -116,10 +116,30 @@ object NodeReport {
         )
     }
 
-    /** meta에 reports.mobile을 덧붙인다. 이미 있는 reports 키는 보존. */
+    /** meta에 reports.<key>를 덧붙인다. 이미 있는 reports 키는 보존. */
     fun attach(meta: JSONObject, key: String, report: Report): JSONObject {
         val reports = meta.optJSONObject("reports") ?: JSONObject().also { meta.put("reports", it) }
         reports.put(key, report.toJson())
+        return meta
+    }
+
+    /** meta.versions.<app> 공통 버전 계약(#33)을 덧붙인다. 기존 versions 키는 보존. */
+    fun attachVersion(
+        meta: JSONObject,
+        app: String,
+        versionName: String?,
+        versionCode: Int? = null,
+        commit: String? = null,
+    ): JSONObject {
+        val item = JSONObject()
+        val vn = versionName?.trim().orEmpty()
+        if (vn.isNotEmpty()) item.put("versionName", vn)
+        if (versionCode != null && versionCode > 0) item.put("versionCode", versionCode)
+        val cm = commit?.trim().orEmpty()
+        if (cm.isNotEmpty()) item.put("commit", cm)
+        if (item.length() == 0) return meta
+        val versions = meta.optJSONObject("versions") ?: JSONObject().also { meta.put("versions", it) }
+        versions.put(app.trim().lowercase(), item)
         return meta
     }
 }

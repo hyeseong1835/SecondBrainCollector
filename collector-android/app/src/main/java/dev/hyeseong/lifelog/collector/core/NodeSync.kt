@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.FileObserver
 import android.os.StatFs
+import dev.hyeseong.lifelog.collector.BuildConfig
 import dev.hyeseong.lifelog.collector.CollectorService
 import dev.hyeseong.lifelog.collector.sources.AudioSource
 import kotlinx.coroutines.CancellationException
@@ -152,6 +153,7 @@ class NodeSync(
             if (charging != null) put("charging", charging)
             if (tempC != null) put("tempC", tempC)
             val meta = CollectorService.snapshotMeta(context)
+            NodeReport.attachVersion(meta, "collector", BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
             val fcmToken = CollectorFcm.getToken(context)
             if (!fcmToken.isNullOrBlank()) meta.put("fcmToken", fcmToken)
             runCatching { NodeReport.attach(meta, "mobile", NodeReport.buildMobile(collectMobileInput(batPct, charging))) }

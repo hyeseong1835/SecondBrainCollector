@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jint.Native;
 using LifeLog.Collector.Windows.Sources;
@@ -48,21 +49,34 @@ public sealed class Host : IAsyncDisposable
     /// <summary>Program의 재시도 루프가 센 호스트 실패 횟수(보고에 연속 실패로 실린다)</summary>
     public int HostFailures { get; set; }
 
-    public CollectorSnapshot Snapshot() => new()
+    static (string? Version, string? Commit) BuildVersionInfo()
     {
-        Phase = _phase, Status = Status, Pid = Environment.ProcessId, StartedAt = _startedAt,
-        Version = typeof(Host).Assembly.GetName().Version?.ToString(3), Device = Config.Device, Api = Config.UsesApi,
-        QueueCount = Queue.Count(), LastUploadAt = _uploader.LastUploadAt, UploadFailures = _uploader.Failures,
-        UploadError = _uploader.LastError?.Message, SourceCount = _sources.Count, HostFailures = HostFailures,
-        Plugins = _installs.Select(kv =>
+        var asm = typeof(Host).Assembly;
+        var ver = asm.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : null;
+        var commit = asm.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "BuildCommit")?.Value?.Trim();
+        return (string.IsNullOrWhiteSpace(ver) ? null : ver, string.IsNullOrWhiteSpace(commit) ? null : commit);
+    }
+
+    public CollectorSnapshot Snapshot()
+    {
+        var (ver, commit) = BuildVersionInfo();
+        return new()
         {
-            var p = _plugins.FirstOrDefault(x => x.Manifest.Id == kv.Key);
-            var disabled = p?.Disabled == true;
-            return new PluginState(kv.Key, kv.Value.InstalledVersion.ToString(), kv.Value.Enabled && !disabled, p is not null && !disabled, disabled,
-                p?.Failures ?? 0, p?.LastError, p?.LastErrorAt);
-        }).OrderBy(x => x.Id).ToList(),
-        Log = _reportLog.Snapshot(),
-    };
+            Phase = _phase, Status = Status, Pid = Environment.ProcessId, StartedAt = _startedAt,
+            Version = ver, Commit = commit, Device = Config.Device, Api = Config.UsesApi,
+            QueueCount = Queue.Count(), LastUploadAt = _uploader.LastUploadAt, UploadFailures = _uploader.Failures,
+            UploadError = _uploader.LastError?.Message, SourceCount = _sources.Count, HostFailures = HostFailures,
+            Plugins = _installs.Select(kv =>
+            {
+                var p = _plugins.FirstOrDefault(x => x.Manifest.Id == kv.Key);
+                var disabled = p?.Disabled == true;
+                return new PluginState(kv.Key, kv.Value.InstalledVersion.ToString(), kv.Value.Enabled && !disabled, p is not null && !disabled, disabled,
+                    p?.Failures ?? 0, p?.LastError, p?.LastErrorAt);
+            }).OrderBy(x => x.Id).ToList(),
+            Log = _reportLog.Snapshot(),
+        };
+    }
 
     private void WriteReport() { try { CollectorReportFile.Write(Snapshot()); } catch (Exception e) { AppendLog("보고 파일 쓰기 실패: " + e.Message); } }
 
